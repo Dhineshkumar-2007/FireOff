@@ -1,0 +1,143 @@
+/**
+ * Real-world geo mapping for the 40x40 Nilgiri physics mesh.
+ * Ooty / Doddabetta sector:
+ *   Lat 11.3900..11.4300, Lon 76.6750..76.7150
+ */
+
+export const OOTY_BBOX = {
+  minLat: 11.39,
+  maxLat: 11.43,
+  minLon: 76.675,
+  maxLon: 76.715,
+};
+
+export const GRID_SIZE = 40;
+export const CELL_SIZE_M = 100;
+
+const LAT_SPAN = OOTY_BBOX.maxLat - OOTY_BBOX.minLat;
+const LON_SPAN = OOTY_BBOX.maxLon - OOTY_BBOX.minLon;
+const METERS_PER_DEG_LAT = 111132;
+const METERS_PER_DEG_LON = 111320 * Math.cos((11.41 * Math.PI) / 180);
+
+export function clamp(n, min, max) {
+  return Math.max(min, Math.min(max, n));
+}
+
+export function latLonToGrid(lat, lon, size = GRID_SIZE) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const lonT = (lon - OOTY_BBOX.minLon) / LON_SPAN;
+  const latT = (OOTY_BBOX.maxLat - lat) / LAT_SPAN;
+  if (lonT < 0 || lonT > 1 || latT < 0 || latT > 1) return null;
+  return {
+    x: clamp(Math.floor(lonT * size), 0, size - 1),
+    y: clamp(Math.floor(latT * size), 0, size - 1),
+  };
+}
+
+export function gridToLatLon(x, y, size = GRID_SIZE) {
+  const lonT = (clamp(x, 0, size - 1) + 0.5) / size;
+  const latT = 1 - (clamp(y, 0, size - 1) + 0.5) / size;
+  return [
+    OOTY_BBOX.minLat + latT * LAT_SPAN,
+    OOTY_BBOX.minLon + lonT * LON_SPAN,
+  ];
+}
+
+export function gridToBounds(x, y, size = GRID_SIZE) {
+  const [lat, lon] = gridToLatLon(x, y, size);
+  const halfLat = LAT_SPAN / size / 2;
+  const halfLon = LON_SPAN / size / 2;
+  return [
+    [lat - halfLat, lon - halfLon],
+    [lat + halfLat, lon + halfLon],
+  ];
+}
+
+export function pathToLatLngs(path = []) {
+  return path.map(([x, y]) => gridToLatLon(x, y));
+}
+
+export function geoBounds() {
+  return [
+    [OOTY_BBOX.minLat, OOTY_BBOX.minLon],
+    [OOTY_BBOX.maxLat, OOTY_BBOX.maxLon],
+  ];
+}
+
+export function geoCenter() {
+  return [
+    (OOTY_BBOX.minLat + OOTY_BBOX.maxLat) / 2,
+    (OOTY_BBOX.minLon + OOTY_BBOX.maxLon) / 2,
+  ];
+}
+
+export function gridCellsToGeoJson(grid, predicate) {
+  const features = [];
+  for (let y = 0; y < grid.length; y++) {
+    for (let x = 0; x < grid[y].length; x++) {
+      const cell = grid[y][x];
+      if (predicate && !predicate(cell)) continue;
+      const [[s, w], [n, e]] = gridToBounds(x, y, grid.length);
+      features.push({
+        type: 'Feature',
+        properties: {
+          x,
+          y,
+          fuel: cell.fuel,
+          fireRisk: cell.fireRisk,
+          emberRisk: cell.emberRisk,
+          isTrap: cell.isTrap,
+          slopeDeg: cell.slopeDeg,
+          elevation: cell.elevation,
+        },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]],
+        },
+      });
+    }
+  }
+  return { type: 'FeatureCollection', features };
+}
+
+export function haversineMeters(a, b) {
+  if (!a || !b) return 0;
+  const [lat1, lon1] = a;
+  const [lat2, lon2] = b;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const rLat1 = (lat1 * Math.PI) / 180;
+  const rLat2 = (lat2 * Math.PI) / 180;
+  const hav =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(rLat1) * Math.cos(rLat2) * Math.sin(dLon / 2) ** 2;
+  return 6371000 * 2 * Math.atan2(Math.sqrt(hav), Math.sqrt(1 - hav));
+}
+
+export function gridDistanceMeters(a, b, size = GRID_SIZE) {
+  const ga = gridToLatLon(a.x, a.y, size);
+  const gb = gridToLatLon(b.x, b.y, size);
+  return haversineMeters(ga, gb);
+}
+
+export function metersBetweenAdjacentCells(size = GRID_SIZE) {
+  return {
+    lat: LAT_SPAN / size * METERS_PER_DEG_LAT,
+    lon: LON_SPAN / size * METERS_PER_DEG_LON,
+  };
+}
+
+export default {
+  OOTY_BBOX,
+  GRID_SIZE,
+  CELL_SIZE_M,
+  latLonToGrid,
+  gridToLatLon,
+  gridToBounds,
+  pathToLatLngs,
+  geoBounds,
+  geoCenter,
+  gridCellsToGeoJson,
+  haversineMeters,
+  gridDistanceMeters,
+};

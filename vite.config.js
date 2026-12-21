@@ -56,6 +56,16 @@ export default defineConfig({
             },
           },
           {
+            // Step D closed-loop offline state packet (written by offlineSync.js
+            // into the shared Cache Storage bucket) - readable offline.
+            urlPattern: /\/__offline_state__\/vr-edge-state\.json$/,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'vr-offline-state-v1',
+              expiration: { maxEntries: 4, maxAgeSeconds: 60 * 60 * 24 * 30 },
+            },
+          },
+          {
             // Images/icons/fonts/json (including inline/remote if any appear later).
             urlPattern: ({ request }) =>
               ['image', 'font', 'manifest'].includes(request.destination),
@@ -72,4 +82,22 @@ export default defineConfig({
       },
     }),
   ],
+  build: {
+    // Local-only TF.js MLP bundle is intentionally shipped offline; split
+    // large vendor libraries so the app shell stays cache-friendly.
+    chunkSizeWarningLimit: 1600,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('@tensorflow') || id.includes('tfjs')) return 'tfjs';
+          if (id.includes('leaflet')) return 'map';
+          if (id.includes('lucide-react')) return 'icons';
+          if (id.includes('react') || id.includes('scheduler')) return 'react-vendor';
+          if (id.includes('qrcode')) return 'qr';
+          return 'vendor';
+        },
+      },
+    },
+  },
 });

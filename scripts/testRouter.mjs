@@ -1,6 +1,6 @@
 ﻿import { createNilgiriGrid } from '../src/data/nilgiriGrid.js';
 import { simulateFire } from '../src/engine/firePhysics.js';
-import { findSafeRoute } from '../src/engine/safeRouter.js';
+import { findSafeRoute, assessRouteSafety } from '../src/engine/safeRouter.js';
 import { parseFsiSms } from '../src/utils/smsParser.js';
 import { triggerRangerAlert, _alertsInternals } from '../src/utils/alerts.js';
 
@@ -146,5 +146,51 @@ assert(alert.vibrated === false, 'vibrate should be unavailable in Node');
 assert(alert.spoken === false, 'speech should be unavailable in Node');
 assert(_alertsInternals.normalizeBearing(-30) === 330, 'bearing normalization');
 assert(_alertsInternals.buildMessage('TRAP', 135, 200).includes('Danger'), 'trap message content');
+
+// === Time-aware safety checks ===
+const hazardGrid = Array.from({ length: 40 }, () => Array(40).fill(null));
+// Fire arrives at (4,37) in 20 minutes
+hazardGrid[37][4] = 20;
+hazardGrid[36][4] = 25;
+hazardGrid[35][4] = 30;
+
+const routeWithHazard = findSafeRoute(simGrid, rangerPos, {
+  hazardArrivalGrid: hazardGrid,
+  walkingSpeedMPerMin: 400,
+  safetyMarginMin: 10,
+});
+console.log('\n=== Time-Aware Safety Assessment ===');
+console.log(`safetyStatus: ${routeWithHazard.safetyStatus}`);
+console.log(`estimatedEvacuationTimeMinutes: ${routeWithHazard.estimatedEvacuationTimeMinutes}`);
+console.log(`estimatedFireArrivalMinutes: ${routeWithHazard.estimatedFireArrivalMinutes}`);
+console.log(`safetyMarginMinutes: ${routeWithHazard.safetyMarginMinutes}`);
+
+// With 2300m distance at 400m/min = 5.75 min evacuation, fire arrives at 20 min
+// margin = 20 - 5.75 = 14.25 min > 10 min safety margin -> SAFE
+assert(routeWithHazard.safetyStatus === 'SAFE', 'route should be SAFE with sufficient margin');
+assert(routeWithHazard.estimatedEvacuationTimeMinutes !== null, 'evacuation time should be computed');
+assert(routeWithHazard.safetyMarginMinutes !== null, 'safety margin should be computed');
+
+// Route safety assessment standalone
+const assessment = assessRouteSafety(routeWithHazard, {
+  hazardArrivalGrid: hazardGrid,
+});
+console.log(`standalone assessment: safetyStatus=${assessment.safetyStatus}`);
+assert(assessment.safetyStatus === 'SAFE', 'standalone assessment should also be SAFE');
+
+// UNKNOWN safety when no hazard data
+const routeNoHazard = findSafeRoute(simGrid, rangerPos);
+assert(routeNoHazard.safetyStatus === 'UNKNOWN', 'no hazard data should yield UNKNOWN safety');
+assert(routeNoHazard.estimatedFireArrivalMinutes === null, 'no fire arrival without hazard grid');
+
+// UNSAFE when fire arrives before evacuation
+const hazardGridUnsafe = Array.from({ length: 40 }, () => Array(40).fill(null));
+hazardGridUnsafe[37][4] = 2; // fire arrives in 2 min, too fast
+const routeUnsafe = findSafeRoute(simGrid, rangerPos, {
+  hazardArrivalGrid: hazardGridUnsafe,
+  walkingSpeedMPerMin: 400,
+  safetyMarginMin: 10,
+});
+assert(routeUnsafe.safetyStatus === 'UNSAFE', 'route should be UNSAFE when fire arrives too soon');
 
 console.log('\nALL ROUTER CHECKS PASSED');

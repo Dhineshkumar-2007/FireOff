@@ -2,19 +2,42 @@
 import './index.css';
 
 import TacticalMap from './components/TacticalMap.jsx';
-import GlanceHud from './components/GlanceHud.jsx';
-import { CommandBar, NavTabs } from './components/CommandBar.jsx';
-import Dpad from './components/Dpad.jsx';
+import CommandTwinView from './components/CommandTwinView.jsx';
+import FieldSquadHud from './components/FieldSquadHud.jsx';
+import AiMetricsView from './components/AiMetricsView.jsx';
+import CommandPanel, { PacketPanel } from './components/CommandPanel.jsx';
+import {
+  CommandBar,
+  DataModeSwitcher,
+  ModeSwitcher,
+  NavTabs,
+  COMMAND_NAV_TABS,
+  FIELD_NAV_TABS,
+} from './components/CommandBar.jsx';
+import AiExplainabilityPanel from './components/AiExplainabilityPanel.jsx';
+import IntelligencePanel from './components/IntelligencePanel.jsx';
 
 import { createNilgiriGrid, GRID_SIZE } from './data/nilgiriGrid.js';
-import { simulateFire } from './engine/firePhysics.js';
 import { findSafeRoute } from './engine/safeRouter.js';
+import { getFireModelInfo, loadFireModel } from './ai/fireSpreadModel.js';
+import { runSquadSafetyAssessment } from './ai/autonomousAgents.js';
+import { runClosedLoopTick } from './core/closedLoopEngine.js';
+import { cacheOfflineState } from './core/offlineSync.js';
+import {
+  refreshSquadAssignment,
+  createSquadPacket,
+  DEFAULT_RESOURCES,
+} from './engine/resourceOptimizer.js';
+import { gridToLatLon } from './utils/geoMapper.js';
 import { parseFsiSms } from './utils/smsParser.js';
 import { triggerRangerAlert } from './utils/alerts.js';
+import { fireOffApi } from './services/fireOffApi.js';
+import { gridToFeatureRecords, predictionsToGrid } from './utils/featureRecords.js';
 
 const DEFAULT_SMS = 'FSI Fire Alert: Lat 11.4102, Lon 76.6950, Nilgiris North';
 const DEFAULT_FIRE_ORIGIN = { x: 20, y: 28 };
 const DEFAULT_RANGER_POS = { x: 20, y: 15 };
+const TRAP_ALERT_COOLDOWN_MS = 8000;
 
 const SMS_PRESETS = [
   {
@@ -37,8 +60,6 @@ const SMS_PRESETS = [
   },
 ];
 
-const TRAP_ALERT_COOLDOWN_MS = 8000;
-
 function clamp(n, min, max) {
   return Math.max(min, Math.min(max, n));
 }
@@ -58,18 +79,27 @@ function cellAt(grid, x, y) {
 
 function bearingLabel(deg) {
   const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-  return dirs[Math.round((((Number(deg) || 0) % 360) + 360) % 360 / 45) % 8];
+  const normalized = (((Number(deg) || 0) % 360) + 360) % 360;
+  return dirs[Math.round(normalized / 45) % 8];
+}
+
+function alertText(level) {
+  if (level === 'TRAP') return 'CANYON TRAP';
+  if (level === 'WARNING') return 'EMBER WARNING';
+  return 'SAFE CORRIDOR';
 }
 
 function kpiTone(value) {
-  if (value > 0) return 'danger';
-  return 'ok';
+  return value > 0 ? 'danger' : 'ok';
 }
 
 export default function App() {
-  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [mode, setMode] = useState('command');
+  const [primaryView, setPrimaryView] = useState('twin');
   const [activeTab, setActiveTab] = useState('tactical');
-  const [interactionMode, setInteractionMode] = useState('move'); // 'move' | 'fire'
+  const [offlineSyncStatus, setOfflineSyncStatus] = useState(null);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [interactionMode, setInteractionMode] = useState('move');
   const [simDockCollapsed, setSimDockCollapsed] = useState(false);
 
   const [smsText, setSmsText] = useState(DEFAULT_SMS);
@@ -82,6 +112,38 @@ export default function App() {
 
   const [fireOrigin, setFireOrigin] = useState(DEFAULT_FIRE_ORIGIN);
   const [rangerPos, setRangerPos] = useState(DEFAULT_RANGER_POS);
+
+  const [squadCount, setSquadCount] = useState(DEFAULT_RESOURCES.squadCount);
+  const [tankerCount, setTankerCount] = useState(DEFAULT_RESOURCES.tankerCount);
+  const [optimizerRunId, setOptimizerRunId] = useState(0);
+  const [modelInfo, setModelInfo] = useState(() => getFireModelInfo());
+  const [modelVersion, setModelVersion] = useState(0);
+  const [fogMode, setFogMode] = useState(false);
+
+  const [dataMode, setDataMode] = useState('simulation');
+  const [observationWeather, setObservationWeather] = useState({
+    temperatureC: null,
+    relativeHumidity: null,
+    rainfallMm: null,
+    dryDays: null,
+  });
+  const [backendModelStatus, setBackendModelStatus] = useState(null);
+  const [incidents, setIncidents] = useState([]);
+  const [predictions, setPredictions] = useState([]);
+  const [apiState, setApiState] = useState({
+    dataMode: 'simulation',
+    source: 'LOCAL_ENGINE',
+    connected: false,
+    stale: false,
+    lastSync: null,
+    error: null,
+  });
+  const [decision, setDecision] = useState(null);
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [selectedSquadId, setSelectedSquadId] = useState(DEFAULT_RESOURCES.squads[0].id);
+  const [squadPositions, setSquadPositions] = useState({});
+  const [packet, setPacket] = useState(null);
+
   const [lastAlert, setLastAlert] = useState(null);
   const [toast, setToast] = useState(null);
 
@@ -99,15 +161,190 @@ export default function App() {
     };
   }, []);
 
+  // Load trained weights from the local PWA bundle. Failure keeps seed weights.
+  useEffect(() => {
+    let active = true;
+    loadFireModel().then((info) => {
+      if (!active) return;
+      setModelInfo(info);
+      setModelVersion((version) => version + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const baseGrid = useMemo(() => createNilgiriGrid(), []);
 
-  const grid = useMemo(
-    () => simulateFire(baseGrid, fireOrigin, windDeg, windSpeed, minutes),
-    [baseGrid, fireOrigin, windDeg, windSpeed, minutes],
+  const featureRecords = useMemo(
+    () => gridToFeatureRecords(
+      baseGrid,
+      {
+        ...observationWeather,
+        windSpeed,
+        windDeg,
+      },
+      { simulatedInput: dataMode === 'simulation' },
+    ),
+    [baseGrid, observationWeather, windSpeed, windDeg, dataMode],
   );
 
-  const routeResult = useMemo(() => findSafeRoute(grid, rangerPos), [grid, rangerPos]);
-  const { path: safeRoute, nextBearing, distanceMeters, alertLevel, targetType } = routeResult;
+  // [CLOSED LOOP] Deterministic tick on every simulation change:
+  // Step A TF.js prediction + uncertainty, Step B MARL thermal recon + model
+  // feedback recalibration, Step C NSGA-II containment optimization with
+  // spatio-temporal A* escapes, Step D compact Airplane Mode offline packets.
+  const closedLoop = useMemo(
+    () =>
+      runClosedLoopTick({
+        baseGrid,
+        fireOrigin,
+        windDeg,
+        windSpeed,
+        minutes,
+        horizonMinutes: 60,
+        fogMode,
+        squadCount,
+        tankerCount,
+        runId: optimizerRunId,
+        seed: 0xa11ce + optimizerRunId + modelVersion,
+        minutesAhead: 15,
+        droneSteps: 12,
+        dataMode,
+        persistOffline: false,
+      }),
+    [
+      baseGrid,
+      fireOrigin,
+      windDeg,
+      windSpeed,
+      minutes,
+      fogMode,
+      squadCount,
+      tankerCount,
+      optimizerRunId,
+      modelVersion,
+      dataMode,
+    ],
+  );
+
+  const currentSim = closedLoop.currentSim;
+  const predictedSim = closedLoop.predictedSim;
+  const grid = currentSim.grid;
+  const heatmap = currentSim.heatmap;
+  const hazardArrivalGrid = closedLoop.hazardArrivalGrid;
+
+  const routeResult = useMemo(
+    () =>
+      findSafeRoute(grid, rangerPos, {
+        hazardArrivalGrid,
+        walkingSpeedMPerMin: 400,
+        safetyMarginMin: 10,
+      }),
+    [grid, rangerPos, hazardArrivalGrid],
+  );
+
+  // [STEP C] NSGA-II deployment over the calibrated 60-minute predictions.
+  const basePlan = closedLoop.plan;
+
+  // Field D-Pad overrides are applied on top of the optimizer result.
+  const plan = useMemo(() => {
+    let next = basePlan;
+    Object.entries(squadPositions).forEach(([squadId, position]) => {
+      next = refreshSquadAssignment(next, squadId, position, grid);
+    });
+    return next;
+  }, [basePlan, grid, squadPositions]);
+
+  // [STEP B] MARL drones + 15-minute canyon entrapment forecast. If a field
+  // D-Pad override moved a squad, refresh only the deterministic safety pass so
+  // the drone recon/feedback telemetry from the closed-loop tick stays intact.
+  const agents = useMemo(() => {
+    if (!Object.keys(squadPositions).length) return closedLoop.agents;
+    const safety = runSquadSafetyAssessment({
+      grid,
+      heatmap,
+      squads: plan.squads,
+      minutesAhead: 15,
+      hazardArrivalGrid,
+    });
+    return {
+      ...closedLoop.agents,
+      squadRisks: safety.squadRisks,
+      alerts: safety.alerts,
+      summary: {
+        ...closedLoop.agents.summary,
+        trappedSquads: safety.squadRisks.filter((risk) => risk.level === 'TRAP').length,
+        warnedSquads: safety.squadRisks.filter((risk) => risk.level === 'WARNING').length,
+      },
+    };
+  }, [closedLoop.agents, grid, heatmap, hazardArrivalGrid, plan.squads, squadPositions]);
+
+  // [STEP D] Cache each closed-loop tick's squad mission packet in origin
+  // Cache Storage (shared with the Workbox service worker) + localStorage.
+  useEffect(() => {
+    let cancelled = false;
+    const packet = closedLoop.offlineState;
+    if (!packet) return undefined;
+    cacheOfflineState(packet)
+      .then((result) => {
+        if (cancelled) return;
+        setOfflineSyncStatus({
+          ready: true,
+          schema: packet.schema,
+          squads: packet.squads.length,
+          alerts: packet.alerts.length,
+          bytes: result.bytes,
+          cached: result.cached,
+          localStorage: result.localStorage,
+          source: result.cached
+            ? 'cache-storage'
+            : result.localStorage
+              ? 'local-storage'
+              : 'memory',
+          savedAt: result.savedAt,
+          cacheName: result.cacheName,
+        });
+      })
+      .catch(() => {
+        // Airplane Mode packet failure never blocks the tactical console.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [closedLoop]);
+
+  const activeSquad = useMemo(
+    () => plan.squads.find((s) => s.squadId === selectedSquadId) || plan.squads[0] || null,
+    [plan.squads, selectedSquadId],
+  );
+
+  const activeSquadRisk = useMemo(
+    () => agents.squadRisks.find((risk) => risk.squadId === activeSquad?.squadId) || null,
+    [agents.squadRisks, activeSquad?.squadId],
+  );
+
+  const activeRoute = useMemo(() => {
+    if (mode === 'field' && activeSquad) {
+      return {
+        path: activeSquad.escapeRoute || [[activeSquad.position.x, activeSquad.position.y]],
+        nextBearing: activeSquadRisk?.bearing ?? activeSquad.nextBearing,
+        distanceMeters: activeSquadRisk?.escapeDistanceMeters ?? activeSquad.escapeDistanceMeters,
+        alertLevel: activeSquadRisk?.level ?? activeSquad.escapeAlertLevel,
+        targetType: activeSquad.escapeTargetType,
+        estimatedEvacuationTimeMinutes: activeSquadRisk?.escapeDistanceMeters != null
+          ? (activeSquadRisk.escapeDistanceMeters / 400) : null,
+        estimatedFireArrivalMinutes: null,
+        safetyStatus: activeSquadRisk?.level === 'TRAP' ? 'UNSAFE' : 'UNKNOWN',
+        safetyMarginMinutes: null,
+      };
+    }
+    return routeResult;
+  }, [mode, activeSquad, activeSquadRisk, routeResult]);
+
+  const activeAlertLevel = activeRoute.alertLevel || 'SAFE';
+  const lcesBreach = Boolean(
+    mode === 'field' && (activeSquadRisk?.breach || activeSquad?.lcesBreach),
+  );
 
   const telemetry = useMemo(() => {
     let burningCells = 0;
@@ -126,13 +363,39 @@ export default function App() {
       burningHectares: burningCells,
       emberZones,
       trapCells,
-      routeDistanceMeters: distanceMeters,
-      targetType,
+      routeDistanceMeters: routeResult.distanceMeters,
+      targetType: routeResult.targetType,
+      containmentPercent: plan.containmentPercent,
+      lcesCompliant: plan.lcesCompliant,
+      tankerCount: plan.tankers.length,
+      modelConfidence: modelInfo.confidence,
+      inferenceMs: modelInfo.inferenceMs,
+      hectaresSaved: plan.ai?.hectaresSaved ?? 0,
+      optimizerLoss: plan.ai?.bestLoss ?? 0,
     };
-  }, [grid, distanceMeters, targetType]);
+  }, [grid, routeResult.distanceMeters, routeResult.targetType, plan, modelInfo]);
+
+  const forecastHeatmap = useMemo(
+    () => (dataMode === 'real' && predictions.length ? predictionsToGrid(predictions, GRID_SIZE) : null),
+    [dataMode, predictions],
+  );
+
+  const activeModelStatus = dataMode === 'real' && backendModelStatus
+    ? backendModelStatus
+    : {
+        model_status: 'UNTRAINED_MODEL',
+        model_version: modelInfo.source,
+        data_status: 'LOCAL_BROWSER_MODEL',
+        validated_on_nilgiris: false,
+        warnings: [
+          'Browser model powers local simulation. It is not a validated real-data occurrence model.',
+        ],
+      };
 
   const rangerCell = cellAt(grid, rangerPos.x, rangerPos.y);
   const fireOriginCell = cellAt(baseGrid, fireOrigin.x, fireOrigin.y);
+  const parsedCell = lastSmsResult ? cellAt(baseGrid, lastSmsResult.x, lastSmsResult.y) : null;
+  const simKey = `${minutes}-${windSpeed}-${windDeg}-${fireOrigin.x}-${fireOrigin.y}-${optimizerRunId}-${modelVersion}-${fogMode ? 'fog' : 'clear'}`;
 
   const showToast = useCallback((message, tone = 'info') => {
     setToast({ message, tone, id: Date.now() + Math.random() });
@@ -140,27 +403,79 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return undefined;
-    const id = window.setTimeout(() => setToast(null), 3200);
+    const id = window.setTimeout(() => setToast(null), 3400);
     return () => window.clearTimeout(id);
   }, [toast]);
 
+  // Real-data mode syncs from an optional LOCAL FastAPI service. Every failure
+  // falls back to explicitly stale cached data; offline local engines remain active.
+  useEffect(() => {
+    if (dataMode !== 'real') {
+      setApiState((prev) => ({
+        ...prev,
+        dataMode,
+        source: 'LOCAL_ENGINE',
+        connected: false,
+        stale: false,
+      }));
+      return undefined;
+    }
+
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      const [health, statusResult, incidentResult, predictionResult] = await Promise.all([
+        fireOffApi.health(),
+        fireOffApi.modelStatus(),
+        fireOffApi.incidents(),
+        fireOffApi.predictBatch(featureRecords),
+      ]);
+      if (!active) return;
+
+      const connected = Boolean(!health.cached && health.data?.status === 'ok');
+      const stale = [statusResult, incidentResult, predictionResult].some((item) => item.stale || item.cached);
+      setBackendModelStatus(statusResult.data || null);
+      setIncidents(incidentResult.data?.incidents || []);
+      setPredictions(predictionResult.data?.predictions || []);
+      setApiState({
+        dataMode,
+        source: connected ? 'LOCAL_BACKEND' : stale ? 'CACHED_SNAPSHOT' : 'UNAVAILABLE',
+        connected,
+        stale,
+        lastSync: connected ? new Date().toISOString() : incidentResult.data?.last_sync_at || null,
+        error: health.error || statusResult.error || incidentResult.error || predictionResult.error || null,
+      });
+    }, 450);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [dataMode, featureRecords]);
+
   const fireAlert = useCallback((level, opts = {}) => {
-    const result = triggerRangerAlert(level, nextBearing, distanceMeters, opts);
+    const result = triggerRangerAlert(level, activeRoute.nextBearing, activeRoute.distanceMeters, opts);
     setLastAlert(result);
     return result;
-  }, [nextBearing, distanceMeters]);
+  }, [activeRoute.nextBearing, activeRoute.distanceMeters]);
 
   const handleSos = useCallback(() => {
     const result = fireAlert('TRAP');
-    showToast(result.spoken ? 'SOS alert fired: haptics + offline voice' : 'SOS alert fired (device audio unavailable)', 'danger');
+    showToast(
+      result.spoken
+        ? 'SOS alert fired: offline voice + haptics'
+        : 'SOS alert fired: haptics (device voice unavailable)',
+      'danger',
+    );
   }, [fireAlert, showToast]);
 
-  // Automatic alert on transition into TRAP, with cooldown protection.
+  // Command-mode auto alert on transition into TRAP, cooldown protected.
   useEffect(() => {
     const previous = previousAlertLevelRef.current;
-    previousAlertLevelRef.current = alertLevel;
+    previousAlertLevelRef.current = activeAlertLevel;
 
-    if (alertLevel !== 'TRAP' || previous === 'TRAP') return;
+    if (mode === 'field') return;
+    if (activeAlertLevel !== 'TRAP' || previous === 'TRAP') return;
+
     const now = Date.now();
     if (now - lastTrapAlertAtRef.current < TRAP_ALERT_COOLDOWN_MS) return;
     lastTrapAlertAtRef.current = now;
@@ -168,15 +483,34 @@ export default function App() {
     const result = fireAlert('TRAP');
     showToast(
       result.spoken
-        ? 'CANYON TRAP: automatic voice + haptic alert issued'
+        ? 'CANYON TRAP: automatic offline voice + haptic alert issued'
         : 'CANYON TRAP: haptic alert issued (voice unavailable)',
       'danger',
     );
-  }, [alertLevel, fireAlert, showToast]);
+  }, [activeAlertLevel, mode, fireAlert, showToast]);
+
+  const handleBreachAlert = useCallback(() => {
+    const result = fireAlert('TRAP');
+    showToast(
+      result.spoken
+        ? 'LCES BREACH: offline voice + vibration alert issued'
+        : 'LCES BREACH: vibration alert issued (voice unavailable)',
+      'danger',
+    );
+  }, [fireAlert, showToast]);
 
   const moveRangerBy = useCallback((deltaX, deltaY) => {
     setRangerPos((prev) => clampPos({ x: prev.x + deltaX, y: prev.y + deltaY }, GRID_SIZE));
   }, []);
+
+  const moveSquadBy = useCallback((deltaX, deltaY) => {
+    if (!activeSquad) return;
+    const next = clampPos(
+      { x: activeSquad.position.x + deltaX, y: activeSquad.position.y + deltaY },
+      GRID_SIZE,
+    );
+    setSquadPositions((prev) => ({ ...prev, [activeSquad.squadId]: next }));
+  }, [activeSquad]);
 
   const placeRanger = useCallback((pos) => {
     setRangerPos(clampPos(pos, GRID_SIZE));
@@ -184,7 +518,10 @@ export default function App() {
   }, []);
 
   const setIgnition = useCallback((pos) => {
-    setFireOrigin(clampPos(pos, GRID_SIZE));
+    const next = clampPos(pos, GRID_SIZE);
+    setFireOrigin(next);
+    setSquadPositions({});
+    setPacket(null);
   }, []);
 
   const handleParseSms = useCallback(() => {
@@ -194,7 +531,7 @@ export default function App() {
     showToast(
       parsed.isValid
         ? `FSI fix mapped to (${parsed.x}, ${parsed.y}) — ready to load`
-        : `FSI coordinates invalid/outside sector — fallback (${parsed.x}, ${parsed.y})`,
+        : `FSI coordinates outside sector — safe fallback (${parsed.x}, ${parsed.y})`,
       parsed.isValid ? 'info' : 'warn',
     );
   }, [smsText, showToast]);
@@ -207,15 +544,279 @@ export default function App() {
       return;
     }
     setFireOrigin(clampPos(target, GRID_SIZE));
+    setSquadPositions({});
+    setPacket(null);
+    setPrimaryView('twin');
+    setMode('command');
     setActiveTab('tactical');
     showToast(`Ignition loaded at (${target.x}, ${target.y}) — tactical map updated`, 'info');
   }, [pendingSmsOrigin, lastSmsResult, handleParseSms, showToast]);
+
+  const handleTriggerSms = useCallback(() => {
+    const parsed = parseFsiSms(smsText);
+    setLastSmsResult(parsed);
+    setPendingSmsOrigin({ x: parsed.x, y: parsed.y });
+    setPacket(null);
+
+    if (!parsed.isValid) {
+      showToast(`FSI coordinates invalid/outside sector — fallback (${parsed.x}, ${parsed.y})`, 'warn');
+      return;
+    }
+
+    setFireOrigin({ x: parsed.x, y: parsed.y });
+    setSquadPositions({});
+    setOptimizerRunId((n) => n + 1);
+    showToast(`FSI alert triggered at (${parsed.x}, ${parsed.y}) • deployment plan regenerated`, 'info');
+  }, [smsText, showToast]);
 
   const selectPreset = useCallback((preset) => {
     setSmsText(preset.text);
     setLastSmsResult(null);
     setPendingSmsOrigin(null);
+    setPacket(null);
     showToast(`Loaded preset: ${preset.name}`, 'info');
+  }, [showToast]);
+
+  const handleRunOptimizer = useCallback(() => {
+    setOptimizerRunId((n) => n + 1);
+    setSquadPositions({});
+    setPacket(null);
+    setSelectedSquadId((prev) => (
+      plan.squads.some((s) => s.squadId === prev) ? prev : plan.squads[0]?.squadId || prev
+    ));
+    showToast(
+      `Deployment generated: ${plan.squads.length} squads • ${plan.tankers.length} tankers • ${plan.containmentPercent}% containment`,
+      'info',
+    );
+  }, [plan, showToast]);
+
+  // 1-click sample Ooty FSI alert for the Tactical Drawer.
+  const handleSampleOotyAlert = useCallback(() => {
+    const sample = SMS_PRESETS[0];
+    setSmsText(sample.text);
+    const parsed = parseFsiSms(sample.text);
+    setLastSmsResult(parsed);
+    setPendingSmsOrigin({ x: parsed.x, y: parsed.y });
+    setPacket(null);
+    if (!parsed.isValid) {
+      showToast(`Sample FSI fix outside sector — safe fallback (${parsed.x}, ${parsed.y})`, 'warn');
+      return;
+    }
+    setFireOrigin({ x: parsed.x, y: parsed.y });
+    setSquadPositions({});
+    setOptimizerRunId((n) => n + 1);
+    showToast(
+      `Sample Ooty alert loaded at (${parsed.x}, ${parsed.y}) — closed-loop planner re-running`,
+      'info',
+    );
+  }, [showToast]);
+
+  const handleSelectSquad = useCallback((squadId) => {
+    setSelectedSquadId(squadId);
+    setPacket(null);
+  }, []);
+
+  const handleSquadCountChange = useCallback((count) => {
+    setSquadCount(count);
+    setSquadPositions({});
+    setPacket(null);
+    const ids = DEFAULT_RESOURCES.squads.slice(0, count).map((s) => s.id);
+    setSelectedSquadId((prev) => (ids.includes(prev) ? prev : ids[0]));
+  }, []);
+
+  const handleTankerCountChange = useCallback((count) => {
+    setTankerCount(count);
+    setPacket(null);
+  }, []);
+
+  const handleToggleFog = useCallback(() => {
+    setFogMode((enabled) => {
+      showToast(
+        enabled
+          ? 'Hour 12 twist cleared — local mesh restored'
+          : 'HOUR 12 TWIST: dense fog + comms blackout — drone information gain reprioritized',
+        enabled ? 'info' : 'warn',
+      );
+      return !enabled;
+    });
+  }, [showToast]);
+
+  const handleExportPacket = useCallback(() => {
+    const exported = createSquadPacket(plan, selectedSquadId);
+    if (!exported) {
+      showToast('No squad available for packet export.', 'warn');
+      return;
+    }
+    setPacket(exported);
+    showToast(`Offline packet ready for ${exported.squad}`, 'info');
+  }, [plan, selectedSquadId, showToast]);
+
+  const handlePrimaryViewChange = useCallback((view) => {
+    setPrimaryView(view);
+    if (view === 'field') {
+      setMode('field');
+      setActiveTab((tab) => (tab === 'packet' ? 'packet' : 'hud'));
+    } else {
+      setMode('command');
+      setActiveTab((tab) =>
+        COMMAND_NAV_TABS.some((item) => item.id === tab) ? tab : 'tactical',
+      );
+    }
+    setToast(null);
+  }, []);
+
+  const handleNavTabChange = useCallback((tabId) => {
+    setPrimaryView(mode === 'field' ? 'field' : 'twin');
+    setActiveTab(tabId);
+    setToast(null);
+  }, [mode]);
+
+  const buildLocalDecision = useCallback(() => {
+    const trapped = agents.summary.trappedSquads || 0;
+    const riskScore = clamp(
+      (telemetry.burningHectares / 240) * 0.4
+        + (trapped / Math.max(1, plan.squads.length)) * 0.3
+        + Math.min(0.2, incidents.length * 0.05)
+        + (dataMode === 'real' ? 0.1 : 0),
+      0,
+      1,
+    );
+    const riskClass = riskScore >= 0.75 ? 'CRITICAL' : riskScore >= 0.5 ? 'HIGH' : riskScore >= 0.25 ? 'MODERATE' : 'LOW';
+    const action = trapped > 0 || lcesBreach
+      ? 'NO_SAFE_ROUTE'
+      : riskScore >= 0.45 && plan.squads.length
+        ? 'DEPLOY_TEAM'
+        : incidents.length
+          ? 'VERIFY_INCIDENT'
+          : 'MONITOR_ONLY';
+    return {
+      decision_id: `local-${Date.now()}`,
+      generated_at: new Date().toISOString(),
+      risk_assessment: {
+        risk_score: riskScore,
+        risk_class: riskClass,
+        priority: Math.round(riskScore * 10),
+        high_risk_zones: (predictions || []).slice(0, 8),
+        threatened_assets: trapped ? plan.squads.filter((s) => s.lcesBreach).map((s) => s.squadId) : [],
+        evidence: [
+          `simulated_burning_cells=${telemetry.burningHectares}`,
+          `squad_forecast_warnings=${agents.summary.warnedSquads || 0}`,
+          `observed_incidents=${incidents.length}`,
+        ],
+      },
+      resource_plan: {
+        assignments: plan.squads.map((squad) => ({
+          team_id: squad.squadId,
+          task_id: squad.sector,
+          cost: squad.escapeDistanceMeters,
+          route_status: squad.escapeStatus,
+        })),
+        unassigned_tasks: [],
+        utilization: 1,
+        explanation: 'Local NSGA-II containment plan; backend optimization unavailable.',
+      },
+      recommendations: [{
+        action,
+        target: { squad: activeSquad?.squadId || 'lead' },
+        assigned_resources: plan.squads.map((squad) => squad.squadId),
+        priority: Math.round(riskScore * 10),
+        evidence: [`risk=${riskClass}`, `fog=${fogMode}`, `data_mode=${dataMode}`],
+        expected_benefit: 'Local deterministic fallback keeps recommendations available offline.',
+        uncertainty: dataMode === 'real' ? 0.1 : 0.35,
+        approval_status: 'PENDING',
+        human_approval_required: true,
+      }],
+      trace: [
+        { agent: 'risk_assessment', status: 'OK', explanation: `Local simulated risk score ${riskScore.toFixed(2)}`, warnings: [] },
+        { agent: 'resource_management', status: 'OK', explanation: 'NSGA-II local deployment plan', warnings: [] },
+        { agent: 'action_recommendation', status: 'OK', explanation: `Action ${action} requires human approval`, warnings: [] },
+      ],
+      approval_status: 'PENDING',
+      warnings: ['LOCAL_ENGINE fallback — backend three-agent workflow was not reachable.'],
+    };
+  }, [agents, dataMode, fogMode, incidents.length, lcesBreach, plan, predictions, telemetry.burningHectares, activeSquad]);
+
+  const handleAnalyze = useCallback(async () => {
+    setAnalysisLoading(true);
+    const payload = {
+      occurrence_predictions: predictions.slice(0, 80),
+      incidents: incidents.slice(0, 20),
+      simulation: {
+        scenarios: [{
+          name: 'local-digital-twin',
+          summary: {
+            burning_cells: telemetry.burningHectares,
+            trap_cells: telemetry.trapCells,
+          },
+        }],
+      },
+      teams: plan.squads.map((squad) => ({
+        id: squad.squadId,
+        latitude: gridToLatLon(squad.position.x, squad.position.y).lat,
+        longitude: gridToLatLon(squad.position.x, squad.position.y).lon,
+        capacity: 4,
+        speed_kmh: 12,
+        available: true,
+      })),
+      weather: {
+        temperature_c: observationWeather.temperatureC,
+        relative_humidity: observationWeather.relativeHumidity,
+        wind_speed_kmh: windSpeed,
+        wind_direction_deg: windDeg,
+      },
+      terrain: { slope_deg: fireOriginCell?.slopeDeg ?? null, land_cover: fireOriginCell?.fuel ?? null },
+    };
+
+    if (dataMode === 'real' && !apiState.stale) {
+      const result = await fireOffApi.analyze(payload);
+      if (result.data) {
+        setDecision(result.data);
+        setAnalysisLoading(false);
+        showToast('Three-agent workflow complete — approval required', 'info');
+        return;
+      }
+    }
+
+    setDecision(buildLocalDecision());
+    setAnalysisLoading(false);
+    showToast('Local agent fallback active — backend unavailable or simulation mode', 'warn');
+  }, [apiState.stale, buildLocalDecision, dataMode, fireOriginCell, incidents, observationWeather, plan.squads, predictions, showToast, telemetry, windDeg, windSpeed]);
+
+  const handleApproveDecision = useCallback(async (approved) => {
+    if (!decision) return;
+    if (!String(decision.decision_id).startsWith('local-') && !apiState.stale) {
+      const result = await fireOffApi.approve({
+        decision_id: decision.decision_id,
+        approved,
+        reviewer: 'range-officer',
+      });
+      if (result.data) {
+        setDecision(result.data);
+        showToast(`Decision ${result.data.approval_status.toLowerCase()}`, approved ? 'info' : 'warn');
+        return;
+      }
+    }
+    const status = approved ? 'APPROVED' : 'REJECTED';
+    setDecision({
+      ...decision,
+      approval_status: status,
+      recommendations: decision.recommendations.map((item) => ({ ...item, approval_status: status })),
+    });
+    showToast(`Local decision ${status.toLowerCase()} — no auto-execution`, approved ? 'info' : 'warn');
+  }, [apiState.stale, decision, showToast]);
+
+  const handleDataModeChange = useCallback((nextDataMode) => {
+    setDataMode(nextDataMode);
+    setDecision(null);
+    setActiveTab((tab) => (
+      tab === 'forecast' || tab === 'incidents' || tab === 'decisions' || tab === 'resources' ? tab : 'tactical'
+    ));
+    showToast(
+      nextDataMode === 'real'
+        ? 'REAL DATA MODE — observations separated from predictions; syncing local backend if available'
+        : 'SIMULATION MODE — all scenario inputs are simulated locally',
+      nextDataMode === 'real' ? 'info' : 'warn',
+    );
   }, [showToast]);
 
   const resetDemo = useCallback(() => {
@@ -229,15 +830,29 @@ export default function App() {
     setRangerPos(DEFAULT_RANGER_POS);
     setInteractionMode('move');
     setSimDockCollapsed(false);
+    setFogMode(false);
+    setDataMode('simulation');
+    setObservationWeather({ temperatureC: null, relativeHumidity: null, rainfallMm: null, dryDays: null });
+    setPredictions([]);
+    setIncidents([]);
+    setDecision(null);
+    setSquadCount(DEFAULT_RESOURCES.squadCount);
+    setTankerCount(DEFAULT_RESOURCES.tankerCount);
+    setOptimizerRunId((n) => n + 1);
+    setSquadPositions({});
+    setSelectedSquadId(DEFAULT_RESOURCES.squads[0].id);
+    setPacket(null);
+    setPrimaryView('twin');
+    setMode('command');
     setActiveTab('tactical');
     showToast('Demo state reset', 'info');
   }, [showToast]);
 
-  // Global arrow-key movement; ignore fields and let the canvas own its own keyboard handling.
+  // Global arrow-key movement; ignore form fields and Leaflet controls.
   useEffect(() => {
     function onKeyDown(e) {
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName)) return;
-      if (e.target?.tagName === 'CANVAS') return;
+      if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(e.target?.tagName)) return;
+      if (e.target?.closest?.('.leaflet-container')) return;
       let dx = 0;
       let dy = 0;
       if (e.key === 'ArrowUp') dy = -1;
@@ -246,162 +861,184 @@ export default function App() {
       else if (e.key === 'ArrowRight') dx = 1;
       else return;
       e.preventDefault();
-      moveRangerBy(dx, dy);
+      if (mode === 'field') moveSquadBy(dx, dy);
+      else moveRangerBy(dx, dy);
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [moveRangerBy]);
+  }, [mode, moveSquadBy, moveRangerBy]);
 
-  const parsedCell = lastSmsResult ? cellAt(baseGrid, lastSmsResult.x, lastSmsResult.y) : null;
+  const tabs = mode === 'command' ? COMMAND_NAV_TABS : FIELD_NAV_TABS;
+  const commandMode = mode === 'command' && primaryView !== 'metrics';
+
+  const mapProps = {
+    grid,
+    safeRoute: routeResult.path,
+    deploymentPlan: plan,
+    autonomous: agents,
+    heatmap,
+    forecastHeatmap,
+    incidents: dataMode === 'real' ? incidents : [],
+    dataMode,
+    fogMode,
+    rangerPos,
+    fireOrigin,
+    interactionMode,
+    onMoveRanger: placeRanger,
+    onSetFireOrigin: setIgnition,
+    simKey,
+    selectedSquadId: activeSquad?.squadId || '',
+    safetyStatus: routeResult.safetyStatus,
+    safetyMarginMinutes: routeResult.safetyMarginMinutes,
+    estimatedEvacuationTimeMinutes: routeResult.estimatedEvacuationTimeMinutes,
+    estimatedFireArrivalMinutes: routeResult.estimatedFireArrivalMinutes,
+  };
 
   return (
-    <div className="app-shell">
-      <CommandBar isOnline={isOnline} onSos={handleSos} />
-      <NavTabs activeTab={activeTab} onChange={setActiveTab} />
+    <div
+      className={`app-shell app-shell--${mode} ${
+        primaryView === 'metrics' ? 'app-shell--metrics' : ''
+      } ${primaryView === 'twin' ? 'app-shell--twin' : ''}`}
+    >
+      <CommandBar
+        isOnline={isOnline}
+        onSos={handleSos}
+        fogMode={fogMode}
+        onToggleFog={handleToggleFog}
+        offlineCacheReady={Boolean(offlineSyncStatus?.ready)}
+      />
+      <DataModeSwitcher
+        dataMode={dataMode}
+        onChange={handleDataModeChange}
+        modelStatus={activeModelStatus}
+      />
+      <ModeSwitcher mode={mode} primaryView={primaryView} onChange={handlePrimaryViewChange} />
+      {primaryView !== 'metrics' ? (
+        <NavTabs tabs={tabs} activeTab={activeTab} onChange={handleNavTabChange} />
+      ) : null}
 
-      <main className="main-container">
-        {activeTab === 'tactical' && (
-          <section className="view-enter" aria-label="Tactical map view">
-            <div className="tactical-layout">
-              <div className="panel panel-pad tactical-stage">
-                <div className="section-header">
-                  <div>
-                    <h2 className="section-title">Live Tactical Overlay</h2>
-                    <div className="section-kicker">40×40 terrain sector • 100m resolution • deterministic spread model</div>
-                  </div>
-                  <div className={`status-pill ${alertLevel === 'TRAP' ? 'connectivity-pill--offline' : 'connectivity-pill--online'}`}>
-                    <span className="status-dot" />
-                    {alertLevel === 'TRAP' ? 'CANYON TRAP' : alertLevel === 'WARNING' ? 'EMBER WARNING' : 'SAFE CORRIDOR'}
-                  </div>
-                </div>
-
-                <div className="map-frame">
-                  <TacticalMap
-                    grid={grid}
-                    safeRoute={safeRoute}
-                    rangerPos={rangerPos}
-                    fireOrigin={fireOrigin}
-                    interactionMode={interactionMode}
-                    onMoveRanger={placeRanger}
-                    onSetFireOrigin={setIgnition}
-                  />
-                </div>
-
-                <div className="floating-legend" aria-label="Map legend">
-                  <div className="floating-legend__title">Map Legend</div>
-                  <div className="legend-grid">
-                    <LegendItem color="#105c3a" label="Shola Forest" />
-                    <LegendItem color="#5c6234" label="Eucalyptus" />
-                    <LegendItem color="#22d3ee" label="Water Stream" />
-                    <LegendItem color="#dc2626" label="Active Fire" />
-                    <LegendItem color="#fbbf24" label="Ember Risk" />
-                    <LegendItem color="#facc15" label="Canyon Trap" />
-                    <LegendItem color="#22c55e" label="Safe Exit" />
-                  </div>
-                </div>
-
-                <div className="info-strip">
-                  <InfoCard
-                    label="Ranger Cell"
-                    value={rangerCell ? `${rangerCell.fuel} • ${rangerCell.elevation}m` : '--'}
-                    detail={rangerCell ? `Slope ${rangerCell.slopeDeg}° • Fire ${rangerCell.fireRisk.toFixed(2)} • Ember ${rangerCell.emberRisk.toFixed(2)}` : ''}
-                    tone={alertLevel === 'TRAP' ? 'danger' : alertLevel === 'WARNING' ? 'warn' : 'ok'}
-                  />
-                  <InfoCard
-                    label="Route Guidance"
-                    value={`${Math.round(nextBearing)}° ${bearingLabel(nextBearing)} • ${distanceMeters}m`}
-                    detail={`${alertLevel} • target: ${targetType === 'water' ? 'Water Stream' : targetType === 'safe_exit' ? 'Road Exit' : 'None'}`}
-                    tone={alertLevel === 'TRAP' ? 'danger' : alertLevel === 'WARNING' ? 'warn' : 'ok'}
-                  />
-                </div>
-              </div>
-
-              <div style={{ display: 'grid', gap: 16, minWidth: 0 }}>
-                <section className="panel sim-dock panel-pad" aria-label="Simulation controls">
-                  <button
-                    type="button"
-                    className="sim-dock__toggle"
-                    onClick={() => setSimDockCollapsed((v) => !v)}
-                    aria-expanded={!simDockCollapsed}
-                  >
-                    <span className="sim-dock__title">Simulation Console</span>
-                    <span style={{ color: 'var(--muted)', fontSize: '0.72rem' }}>{simDockCollapsed ? 'Expand ▲' : 'Collapse ▼'}</span>
-                  </button>
-
-                  {!simDockCollapsed && (
-                    <div className="sim-dock__body">
-                      <SliderRow label="Elapsed Time" displayValue={`${minutes} min`} min={0} max={120} step={1} value={minutes} onChange={setMinutes} />
-                      <SliderRow label="Wind Speed" displayValue={`${windSpeed} km/h`} min={0} max={60} step={1} value={windSpeed} onChange={setWindSpeed} />
-                      <SliderRow label="Wind Direction" displayValue={`${windDeg}° ${bearingLabel(windDeg)}`} min={0} max={360} step={5} value={windDeg} onChange={setWindDeg} />
-
-                      <div style={{ gridColumn: '1 / -1' }}>
-                        <div style={{ color: 'var(--muted)', fontSize: '0.7rem', marginBottom: 6 }}>Canvas Interaction Mode</div>
-                        <div className="mode-toggle">
-                          <button
-                            type="button"
-                            className={`mode-toggle__btn ${interactionMode === 'move' ? 'mode-toggle__btn--active' : ''}`}
-                            onClick={() => setInteractionMode('move')}
-                          >
-                            Move Ranger
-                          </button>
-                          <button
-                            type="button"
-                            className={`mode-toggle__btn ${interactionMode === 'fire' ? 'mode-toggle__btn--active mode-toggle__btn--active-fire' : ''}`}
-                            onClick={() => setInteractionMode('fire')}
-                          >
-                            Set Ignition
-                          </button>
-                        </div>
-                      </div>
-
-                      <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        <button type="button" className="btn btn--ghost" onClick={resetDemo}>Reset Demo</button>
-                        <button type="button" className="btn btn--danger-soft" onClick={handleSos}>Test Audio & Haptic Alert</button>
-                      </div>
-                    </div>
-                  )}
-                </section>
-
-                <section className="panel panel-pad">
-                  <div className="section-header">
-                    <div>
-                      <h2 className="section-title">Field Coordinates</h2>
-                      <div className="section-kicker">Live engine state used by map and HUD</div>
-                    </div>
-                  </div>
-                  <div className="diag-list">
-                    <DiagRow label="Ignition cell" value={`(${fireOrigin.x}, ${fireOrigin.y}) • ${fireOriginCell?.elevation ?? '--'}m`} />
-                    <DiagRow label="Ranger cell" value={`(${rangerPos.x}, ${rangerPos.y})`} />
-                    <DiagRow label="Alert state" value={alertLevel} />
-                    <DiagRow label="Last alert" value={lastAlert ? `${lastAlert.alertLevel}${lastAlert.vibrated ? ' • haptic' : ''}${lastAlert.spoken ? ' • voice' : ''}` : 'None'} />
-                  </div>
-                </section>
-              </div>
-            </div>
-          </section>
+      <main
+        className={`main-container ${mode === 'field' ? 'field-main' : ''} ${
+          primaryView === 'metrics' ? 'metrics-main' : ''
+        }`}
+      >
+        {primaryView === 'metrics' && (
+          <AiMetricsView
+            tick={closedLoop}
+            modelInfo={modelInfo}
+            plan={plan}
+            agents={agents}
+            fogMode={fogMode}
+            dataMode={dataMode}
+            offlineSyncStatus={offlineSyncStatus}
+          />
         )}
 
-        {activeTab === 'fog' && (
-          <section className="view-enter hud-shell" aria-label="Fog HUD view">
-            <GlanceHud
-              nextBearing={nextBearing}
-              distanceMeters={distanceMeters}
-              alertLevel={alertLevel}
-              targetType={targetType}
-              onExitHud={() => setActiveTab('tactical')}
-              onTestAlert={handleSos}
+        {primaryView === 'twin' && activeTab === 'tactical' && (
+          <CommandTwinView
+            mapProps={mapProps}
+            plan={plan}
+            agents={agents}
+            tick={closedLoop}
+            dataMode={dataMode}
+            selectedSquadId={activeSquad?.squadId || ''}
+            onSelectSquad={handleSelectSquad}
+            smsText={smsText}
+            onSmsTextChange={setSmsText}
+            onTriggerSms={handleTriggerSms}
+            onSampleOotyAlert={handleSampleOotyAlert}
+            lastSmsResult={lastSmsResult}
+            minutes={minutes}
+            onMinutesChange={setMinutes}
+            windSpeed={windSpeed}
+            onWindSpeedChange={setWindSpeed}
+            windDeg={windDeg}
+            onWindDegChange={setWindDeg}
+            interactionMode={interactionMode}
+            onInteractionModeChange={setInteractionMode}
+            squadCount={squadCount}
+            onSquadCountChange={handleSquadCountChange}
+            tankerCount={tankerCount}
+            onTankerCountChange={handleTankerCountChange}
+            onRunOptimizer={handleRunOptimizer}
+            onResetDemo={resetDemo}
+            onSos={handleSos}
+            routeResult={routeResult}
+            isOnline={isOnline}
+            fogMode={fogMode}
+            onToggleFog={handleToggleFog}
+            offlineSyncStatus={offlineSyncStatus}
+          />
+        )}
+
+        {mode === 'command' && primaryView !== 'metrics' && activeTab === 'deploy' && (
+          <section className="view-enter deployment-view" aria-label="Deployment planning">
+            <CommandPanel
+              squadCount={squadCount}
+              tankerCount={tankerCount}
+              onSquadCountChange={handleSquadCountChange}
+              onTankerCountChange={handleTankerCountChange}
+              plan={plan}
+              selectedSquadId={activeSquad?.squadId || ''}
+              onSelectSquad={handleSelectSquad}
+              smsText={smsText}
+              onSmsTextChange={setSmsText}
+              smsPresets={SMS_PRESETS}
+              onSelectPreset={selectPreset}
+              onTriggerSms={handleTriggerSms}
+              smsResult={lastSmsResult}
+              onRunOptimizer={handleRunOptimizer}
+              packet={packet}
+              onExportPacket={handleExportPacket}
+              isOnline={isOnline}
+              backendConnected={apiState.connected}
+              dataMode={dataMode}
+              modelStatus={activeModelStatus}
             />
-            <div className="hud-dpad">
-              <Dpad onMove={moveRangerBy} compact />
-            </div>
-            <div style={{ textAlign: 'center', color: 'var(--muted)', fontSize: '0.72rem', marginTop: 8 }}>
-              D-Pad moves the ranger live • route and bearing recalculate immediately
+
+            <div className="panel panel-pad deployment-map-panel">
+              <div className="section-header">
+                <div>
+                  <h2 className="section-title">Deployment Map</h2>
+                  <div className="section-kicker">
+                    Animated cyan deployment routes • green A* escape routes • white containment fireline
+                  </div>
+                </div>
+                <span className="sector-pill connectivity-pill--online">RUN #{plan.runId}</span>
+              </div>
+              <TacticalMap {...mapProps} />
+              <div className="info-strip">
+                <InfoCard
+                  label="Squads Deployed"
+                  value={`${plan.squads.length} / 4`}
+                  detail={plan.squads.map((s) => s.squadId).join(' • ')}
+                  tone="ok"
+                />
+                <InfoCard
+                  label="Tanker Nodes"
+                  value={`${plan.tankers.length} / 3`}
+                  detail="Road / safe-exit access only"
+                  tone="ok"
+                />
+                <InfoCard
+                  label="LCES Compliance"
+                  value={plan.lcesCompliant ? 'VERIFIED' : 'REVIEW'}
+                  detail="No traps or steep upslope firebreaks"
+                  tone={plan.lcesCompliant ? 'ok' : 'warn'}
+                />
+                <InfoCard
+                  label="Fireline Anchor"
+                  value={`${plan.barrierAnchoredCells} natural barriers`}
+                  detail="Water streams and damp shola edges"
+                  tone="ok"
+                />
+              </div>
             </div>
           </section>
         )}
 
-        {activeTab === 'sms' && (
-          <section className="view-enter" aria-label="SMS dispatch view">
+        {commandMode && activeTab === 'sms' && (
+          <section className="view-enter" aria-label="SMS dispatch">
             <div className="panel panel-pad">
               <div className="section-header">
                 <div>
@@ -411,7 +1048,7 @@ export default function App() {
                 <span className="sector-pill connectivity-pill--online">OFFLINE PARSER</span>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.35fr) minmax(260px, 0.85fr)', gap: 14, alignItems: 'start' }}>
+              <div className="sms-layout">
                 <div>
                   <div className="terminal-card">
                     <div className="terminal-card__bar">
@@ -430,16 +1067,19 @@ export default function App() {
                     />
                   </div>
 
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+                  <div className="button-row">
                     <button type="button" className="btn btn--primary" onClick={handleParseSms}>Parse Alert</button>
-                    <button type="button" className="btn btn--cyan" onClick={loadSmsIntoMap}>Load Into Tactical Map</button>
+                    <button type="button" className="btn btn--cyan" onClick={loadSmsIntoMap}>
+                      Load Into Tactical Map
+                    </button>
+                    <button type="button" className="btn btn--ghost" onClick={handleTriggerSms}>
+                      Trigger FSI Fire Alert
+                    </button>
                   </div>
                 </div>
 
                 <div>
-                  <div style={{ color: 'var(--muted)', fontSize: '0.7rem', fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 7 }}>
-                    Realistic Presets
-                  </div>
+                  <div className="control-hint">Realistic Presets</div>
                   <div className="preset-list">
                     {SMS_PRESETS.map((preset) => (
                       <button key={preset.id} type="button" className="preset-btn" onClick={() => selectPreset(preset)}>
@@ -451,32 +1091,77 @@ export default function App() {
                 </div>
               </div>
 
-              <div style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--panel-border)' }}>
-                <div style={{ color: 'var(--muted)', fontSize: '0.7rem', fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 8 }}>
-                  Parsed Fix
-                </div>
+              <div className="panel-divider">
+                <div className="control-hint">Parsed Fix</div>
                 {lastSmsResult ? (
                   <div className="parse-grid">
-                    <InfoCard label="Raw Lat / Lon" value={`${lastSmsResult.rawLat ?? '--'} / ${lastSmsResult.rawLon ?? '--'}`} detail={lastSmsResult.isValid ? 'Inside Doddabetta-04 bounding box' : 'Outside sector — safe fallback applied'} tone={lastSmsResult.isValid ? 'ok' : 'warn'} />
+                    <InfoCard
+                      label="Raw Lat / Lon"
+                      value={`${lastSmsResult.rawLat ?? '--'} / ${lastSmsResult.rawLon ?? '--'}`}
+                      detail={lastSmsResult.isValid ? 'Inside Doddabetta-04 bounding box' : 'Outside sector — safe fallback applied'}
+                      tone={lastSmsResult.isValid ? 'ok' : 'warn'}
+                    />
                     <InfoCard label="Grid X / Y" value={`${lastSmsResult.x} / ${lastSmsResult.y}`} detail="100m cell indices" tone="ok" />
-                    <InfoCard label="Elevation" value={parsedCell ? `${parsedCell.elevation}m` : '--'} detail="Terrain elevation at parsed cell" tone="ok" />
-                    <InfoCard label="Local Slope" value={parsedCell ? `${parsedCell.slopeDeg}°` : '--'} detail="Pre-computed neighboring steepness" tone={parsedCell && parsedCell.slopeDeg > 18 ? 'warn' : 'ok'} />
+                    <InfoCard
+                      label="Elevation"
+                      value={parsedCell ? `${parsedCell.elevation}m` : '--'}
+                      detail="Terrain elevation at parsed cell"
+                      tone="ok"
+                    />
+                    <InfoCard
+                      label="Local Slope"
+                      value={parsedCell ? `${parsedCell.slopeDeg}°` : '--'}
+                      detail="Pre-computed neighboring steepness"
+                      tone={parsedCell && parsedCell.slopeDeg > 18 ? 'warn' : 'ok'}
+                    />
                   </div>
                 ) : (
-                  <div style={{ color: 'var(--muted)', fontSize: '0.8rem' }}>No SMS parsed yet. Parse an alert to inspect terrain metadata.</div>
+                  <div className="empty-state">No SMS parsed yet. Parse an alert to inspect terrain metadata.</div>
                 )}
               </div>
             </div>
           </section>
         )}
 
-        {activeTab === 'telemetry' && (
-          <section className="view-enter" aria-label="Telemetry and diagnostics view">
+        {commandMode && ['forecast', 'incidents', 'decisions', 'resources'].includes(activeTab) && (
+          <section className="view-enter" aria-label={`${activeTab} intelligence`}>
+            <IntelligencePanel
+              section={activeTab}
+              dataMode={dataMode}
+              apiState={apiState}
+              modelStatus={activeModelStatus}
+              predictions={predictions}
+              incidents={incidents}
+              decision={decision}
+              plan={plan}
+              onAnalyze={handleAnalyze}
+              onApprove={handleApproveDecision}
+              loading={analysisLoading}
+              weather={observationWeather}
+              onWeatherChange={setObservationWeather}
+            />
+          </section>
+        )}
+
+        {commandMode && activeTab === 'ai' && (
+          <section className="view-enter" aria-label="AI explainability">
+            <AiExplainabilityPanel
+              modelInfo={modelInfo}
+              heatmap={heatmap}
+              plan={plan}
+              agents={agents}
+              fogMode={fogMode}
+            />
+          </section>
+        )}
+
+        {commandMode && activeTab === 'telemetry' && (
+          <section className="view-enter" aria-label="Telemetry and diagnostics">
             <div className="panel panel-pad">
               <div className="section-header">
                 <div>
                   <h2 className="section-title">Telemetry & Diagnostics</h2>
-                  <div className="section-kicker">Live metrics derived from the active simulation and escape router</div>
+                  <div className="section-kicker">Live metrics from physics, routing, and deployment engines</div>
                 </div>
                 <span className={`status-pill ${isOnline ? 'connectivity-pill--online' : 'connectivity-pill--offline'}`}>
                   <span className="status-dot" />
@@ -488,19 +1173,100 @@ export default function App() {
                 <KpiCard label="Active Burning Area" value={telemetry.burningHectares} unit="ha" detail="Cells with fireRisk > 0.6 (1 cell = 1 ha)" tone={kpiTone(telemetry.burningHectares)} />
                 <KpiCard label="Ember Spot Zones" value={telemetry.emberZones} unit="cells" detail="Downwind spotting risk > 0.3" tone={kpiTone(telemetry.emberZones)} />
                 <KpiCard label="Canyon Traps Flagged" value={telemetry.trapCells} unit="cells" detail="Unburned chimney entrapment cells" tone={kpiTone(telemetry.trapCells)} />
-                <KpiCard label="Escape Route Distance" value={telemetry.routeDistanceMeters} unit="m" detail={`A* path from ranger to ${telemetry.targetType === 'water' ? 'water refuge' : 'road exit'}`} tone="ok" />
+                <KpiCard label="Escape Route Distance" value={telemetry.routeDistanceMeters} unit="m" detail={`Lead route to ${telemetry.targetType === 'water' ? 'water refuge' : 'road exit'}`} tone="ok" />
                 <KpiCard label="Target Safe Zone" value={telemetry.targetType === 'water' ? 'Water Stream' : telemetry.targetType === 'safe_exit' ? 'Road Exit' : 'None'} detail="Nearest reachable safe target" tone={telemetry.targetType === 'none' ? 'warn' : 'ok'} />
-                <KpiCard label="Offline Cache Verification" value={isOnline ? 'READY' : 'VERIFIED'} unit="" detail="Service worker + precached app shell" tone="ok" />
+                <KpiCard label="Offline Cache Verification" value={isOnline ? 'READY' : 'VERIFIED'} detail="Service worker + precached app shell" tone="ok" />
+                <KpiCard label="Containment Coverage" value={telemetry.containmentPercent} unit="%" detail="Predicted 60-min fireline covered by squads" tone="ok" />
+                <KpiCard label="LCES Compliance" value={telemetry.lcesCompliant ? 'PASS' : 'CHECK'} detail="Trap / steep upslope exclusion rules" tone={telemetry.lcesCompliant ? 'ok' : 'warn'} />
+                <KpiCard label="AI Model Confidence" value={Math.round(telemetry.modelConfidence * 100)} unit="%" detail={`${modelInfo.source} • local inference`} tone="ok" />
+                <KpiCard label="Hectares Saved" value={telemetry.hectaresSaved} unit="ha" detail={`NSGA-II best loss ${telemetry.optimizerLoss}`} tone="ok" />
               </div>
 
               <div className="diag-list">
+                <DiagRow label="Data mode" value={`${dataMode.toUpperCase()} • source ${apiState.source} • stale ${apiState.stale ? 'YES' : 'NO'}`} />
+                <DiagRow label="Backend sync" value={apiState.lastSync ? new Date(apiState.lastSync).toLocaleString() : 'Not synced'} />
                 <DiagRow label="Service worker" value="autoUpdate • Workbox precache" />
-                <DiagRow label="Cached assets" value="JS • CSS • HTML • SVG • JSON • webmanifest" />
-                <DiagRow label="Physics engine" value={`simulateFire • t=${minutes}m • ${windSpeed}km/h @ ${windDeg}°`} />
-                <DiagRow label="Router" value={`8-dir A* • ${safeRoute.length} waypoints • alert ${alertLevel}`} />
-                <DiagRow label="Ignition / Ranger" value={`(${fireOrigin.x},${fireOrigin.y}) → (${rangerPos.x},${rangerPos.y})`} />
+                <DiagRow label="Geo mapping" value="Lat 11.3900–11.4300 • Lon 76.6750–76.7150 (within 76.67–76.71 corridor) • 100m cells" />
+                <DiagRow label="Map tiles" value="Local vector terrain only — no external tile requests" />
+                <DiagRow label="Physics engine" value={`simulateFireAI digital twin • t=${minutes}m • ${windSpeed}km/h @ ${windDeg}°`} />
+                <DiagRow label="AI model" value={`${modelInfo.source} • ${modelInfo.inferenceMs}ms batched inference`} />
+                <DiagRow label="Router" value={`8-dir A* • ${routeResult.path.length} waypoints • alert ${activeAlertLevel}`} />
+                <DiagRow label="Agents" value={`${agents.summary.activeDrones} drones • 15-min forecast • fog ${agents.summary.fogMode ? 'ON' : 'OFF'}`} />
+                <DiagRow label="Deployment" value={`NSGA-II • ${plan.squads.length} squads • ${plan.tankers.length} tankers • loss ${plan.ai.bestLoss} • run ${plan.runId}`} />
+                <DiagRow label="Ignition / Lead" value={`(${fireOrigin.x},${fireOrigin.y}) → (${rangerPos.x},${rangerPos.y})`} />
               </div>
             </div>
+          </section>
+        )}
+
+        {mode === 'field' && activeTab === 'hud' && activeSquad && (
+          <section className="view-enter field-view" aria-label="Field squad HUD">
+            <FieldSquadHud
+              squads={plan.squads}
+              selectedSquadId={activeSquad.squadId}
+              onSelectSquad={handleSelectSquad}
+              squad={activeSquad}
+              risk={activeSquadRisk}
+              nextBearing={activeSquadRisk?.bearing ?? activeSquad.nextBearing ?? 0}
+              distanceMeters={
+                activeSquadRisk?.escapeDistanceMeters ?? activeSquad.escapeDistanceMeters ?? 0
+              }
+              targetType={activeSquadRisk?.targetType ?? activeSquad.escapeTargetType ?? 'safe_exit'}
+              waterDistanceMeters={activeSquad.waterDistanceMeters}
+              tankerDistanceMeters={activeSquad.tankerDistanceMeters}
+              tankerName={activeSquad.assignedTanker || '—'}
+              containmentPercent={activeSquad.containmentPercent}
+              isOffline={!isOnline || fogMode}
+              fogMode={fogMode}
+              lcesBreach={lcesBreach}
+              escapeRoute={activeSquad.escapeRoute || []}
+              onMove={moveSquadBy}
+              onExitHud={() => {
+                setPrimaryView('twin');
+                setMode('command');
+                setActiveTab('tactical');
+              }}
+              onAlertIssued={(result) => setLastAlert(result)}
+            />
+
+            <div className="hud-help">
+              Touch D-Pad moves the selected squad • A* bearing, water distance, and LCES canyon
+              trap alerts recalculate immediately
+            </div>
+
+            <div className="field-status-strip">
+              <span>Squad: <strong>{activeSquad.squadId}</strong></span>
+              <span>Sector: <strong>{activeSquad.sector}</strong></span>
+              <span>Escape: <strong>{activeSquad.escapeStatus}</strong></span>
+              <span>Water: <strong>{activeSquad.waterDistanceMeters} m</strong></span>
+              <span>Tanker: <strong>{activeSquad.tankerDistanceMeters} m</strong></span>
+            </div>
+          </section>
+        )}
+
+        {mode === 'field' && activeTab === 'packet' && (
+          <section className="view-enter field-view" aria-label="Offline squad packet">
+            <div className="panel panel-pad field-brief">
+              <h2 className="section-title">Ground Crew Offline Brief</h2>
+              <div className="section-kicker">
+                Take the compact squad packet into Airplane Mode. Escape bearing, A* waypoints,
+                water refill, tanker link, and assigned firebreak sector travel with the crew.
+              </div>
+              <div className="parse-grid">
+                <InfoCard label="Selected Squad" value={activeSquad?.squadId || '--'} detail={activeSquad?.task || 'No assignment'} tone="ok" />
+                <InfoCard label="Assigned Sector" value={activeSquad?.sector || '--'} detail={`Firebreak containment ${activeSquad?.containmentPercent ?? 0}%`} tone="ok" />
+                <InfoCard label="Water Refill" value={`${activeSquad?.waterDistanceMeters ?? 0} m`} detail={activeSquad?.assignedTanker || 'Nearest stream / road exit'} tone="ok" />
+                <InfoCard label="Escape Status" value={activeSquad?.escapeStatus || '--'} detail={lcesBreach ? 'LCES buffer breach — alert active' : 'LCES buffer clear'} tone={lcesBreach ? 'danger' : 'ok'} />
+              </div>
+            </div>
+
+            <PacketPanel
+              plan={plan}
+              selectedSquadId={activeSquad?.squadId || ''}
+              onSelectSquad={handleSelectSquad}
+              packet={packet}
+              onExportPacket={handleExportPacket}
+            />
           </section>
         )}
       </main>
@@ -510,15 +1276,6 @@ export default function App() {
           {toast.message}
         </div>
       )}
-    </div>
-  );
-}
-
-function LegendItem({ color, label }) {
-  return (
-    <div className="legend-item">
-      <span className="legend-swatch" style={{ background: color, color }} />
-      <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
     </div>
   );
 }

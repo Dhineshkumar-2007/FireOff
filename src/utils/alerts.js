@@ -7,7 +7,14 @@
  */
 
 function canVibrate() {
-  return typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function';
+  if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') {
+    return false;
+  }
+  // Chromium blocks navigator.vibrate() before any user gesture and logs a
+  // console error. Skip the doomed call until the ranger has interacted.
+  const activation = navigator.userActivation;
+  if (activation && !activation.hasBeenActive) return false;
+  return true;
 }
 
 function canSpeak() {

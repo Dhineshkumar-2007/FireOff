@@ -1,13 +1,16 @@
 ﻿/**
- * [MEMBER 1] Slope + Wind Fire Spread & Canyon Trap Detector
+ * [PILLAR 2] Physics-Informed Nilgiris Digital Twin
  *
- * Pure, deterministic wildfire spread model for a 40x40 Nilgiri grid (100m/cell).
- * - Rothermel-inspired slope factor (upslope acceleration / downhill damping)
- * - Wind vector alignment (downwind boost, upwind reduction)
- * - Nilgiri fuel weights (eucalyptus / grassland / shola / water / safe_exit)
- * - AI downwind ember-spotting cone (emberRisk 0..1)
- * - Canyon "chimney" trap detector (isTrap boolean)
+ * The old hand-tuned spread equation is now an arrival envelope around an
+ * on-device TensorFlow.js neural prediction (src/ai/fireSpreadModel.js):
+ *
+ *   AI burn/ember tensors  ->  terrain/wind arrival physics  ->  risk grid
+ *
+ * Canyon trap geometry and non-burnable barriers remain physics constraints.
+ * All inference is local; no network or external API is used.
  */
+
+import { predictFireGrid } from '../ai/fireSpreadModel.js';
 
 const CELL_M = 100;
 
@@ -47,10 +50,7 @@ function getFuelWeight(fuel) {
 }
 
 /**
- * Rothermel-inspired slope factor between origin and target.
- * Uphill (target higher than origin): 1 + 5.275 * tan(theta)^2 (capped).
- * Downhill: 0.7x.
- * Flat: 1.0.
+ * Rothermel-inspired slope factor used as a physics constraint on AI spread.
  */
 function slopeFactor(originElev, targetElev, horizontalDistanceM) {
   const elevDiff = targetElev - originElev;
@@ -58,86 +58,96 @@ function slopeFactor(originElev, targetElev, horizontalDistanceM) {
 
   if (elevDiff > 0) {
     const tanTheta = elevDiff / horizontalDistanceM;
-    // Cap tan(theta) to avoid extreme/NaN blow-ups on cliffs (caps at ~63deg).
     const cappedTan = Math.min(tanTheta, 2.0);
     const boost = 1 + 5.275 * cappedTan * cappedTan;
-    return Math.min(boost, 12); // reasonable cap for stability
+    return Math.min(boost, 12);
   }
-
-  if (elevDiff < 0) {
-    return 0.7;
-  }
-
+  if (elevDiff < 0) return 0.7;
   return 1.0;
 }
 
 /**
- * Wind alignment factor based on dot product between spread direction and wind direction.
- * Returns a multiplier > 1 downwind, < 1 upwind.
+ * Wind alignment factor used to shape the neural network's arrival envelope.
  */
 function windFactor(dx, dy, windDeg, windSpeed) {
   const dir = normalize(dx, dy);
   if (dir.mag === 0) return 1;
-
   const w = windVector(windDeg);
-  const dot = dir.x * w.x + dir.y * w.y; // -1..1
-
-  // Scale wind influence by speed. 15 km/h ~ neutral reference.
+  const dot = dir.x * w.x + dir.y * w.y;
   const speedScale = clamp(windSpeed / 25, 0, 2);
-  // Downwind boost up to ~2.0 at strong tailwind, upwind reduction down to ~0.35.
-  const factor = 1 + 0.9 * speedScale * dot;
-  return clamp(factor, 0.25, 2.4);
+  return clamp(1 + 0.9 * speedScale * dot, 0.25, 2.4);
 }
 
 /**
- * Compute fire risk for a single cell based on origin, terrain, wind, fuel, and time.
- * Returns a value in [0, 1].
+ * Effective physics spread rate (meters per minute) for a target cell. Burn
+ * magnitude itself comes from the neural network, not this function.
  */
-function computeFireRisk(origin, cell, windDeg, windSpeed, minutes) {
-  if (cell.x === origin.x && cell.y === origin.y) return 1;
-
+function effectiveSpreadRate(originCell, cell, windDeg, windSpeed) {
+  if (cell.x === originCell.x && cell.y === originCell.y) return Infinity;
   const fuelWeight = getFuelWeight(cell.fuel);
-  if (fuelWeight <= 0) return 0; // water / non-burnable
+  if (fuelWeight <= 0) return 0;
 
-  const dx = cell.x - origin.x;
-  const dy = cell.y - origin.y;
-  const distCells = Math.hypot(dx, dy);
-  const distM = distCells * CELL_M;
+  const dx = cell.x - originCell.x;
+  const dy = cell.y - originCell.y;
+  const distM = Math.hypot(dx, dy) * CELL_M;
 
-  // Base spread rate (m/min) for neutral grassland at flat, no-wind.
-  // ~10 m/min => 600 m/hr, reasonable for surface fire; modulated by factors.
   const baseMPerMin = 10;
-
-  const sFactor = slopeFactor(origin.elevation, cell.elevation, distM);
+  const sFactor = slopeFactor(originCell.elevation, cell.elevation, distM);
   const wFactor = windFactor(dx, dy, windDeg, windSpeed);
-
-  // Slight local-slope influence: very steep target cells are a bit harder to ignite
-  // laterally but upslope runs are already captured by sFactor; apply a mild penalty.
   const localSlopePenalty = 1 - clamp((cell.slopeDeg - 30) / 60, 0, 0.25);
 
-  const effectiveRate = baseMPerMin * fuelWeight * sFactor * wFactor * localSlopePenalty;
-  if (effectiveRate <= 0) return 0;
+  return baseMPerMin * fuelWeight * sFactor * wFactor * localSlopePenalty;
+}
+
+/**
+ * Physics arrival envelope: how far the learned flame front can travel by `minutes`.
+ */
+function arrivalEnvelope(originCell, cell, windDeg, windSpeed, minutes) {
+  if (cell.x === originCell.x && cell.y === originCell.y) return 1;
+  if (getFuelWeight(cell.fuel) <= 0) return 0;
+
+  const dx = cell.x - originCell.x;
+  const dy = cell.y - originCell.y;
+  const distM = Math.hypot(dx, dy) * CELL_M;
+  const effectiveRate = effectiveSpreadRate(originCell, cell, windDeg, windSpeed);
+  if (!(effectiveRate > 0)) return 0;
 
   const reachM = effectiveRate * minutes;
   if (reachM <= 0) return 0;
 
-  // Smooth logistic falloff around the reach distance for a realistic front.
-  // Gives ~0.5 near the front, ~1 near origin, tapering to 0 ahead.
   const softness = Math.max(25, reachM * 0.22);
-  const risk = 1 / (1 + Math.exp((distM - reachM) / softness));
-
-  // Normalize so very close cells are fully involved.
-  const normalized = risk;
-
-  // Small floor cutoff to avoid tiny noise across the whole map.
-  if (normalized < 0.02) return 0;
-  return clamp(normalized, 0, 1);
+  return clamp(1 / (1 + Math.exp((distM - reachM) / softness)), 0, 1);
 }
 
 /**
- * Determine if a cell is on the active flame front / actively burning.
- * Active fire touches eucalyptus/grassland when risk is high enough.
+ * Spatio-temporal hazard layer: estimated minutes until the physics front
+ * reaches each cell (null when non-burnable or beyond the planning horizon).
  */
+function buildArrivalGrid(baseGrid, origin, windDeg, windSpeed, minutes) {
+  const size = baseGrid.length;
+  const originCell = baseGrid[origin.y][origin.x];
+  const horizon = Math.max(minutes, 60) * 1.25;
+  const grid = Array.from({ length: size }, () => Array(size).fill(null));
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (x === origin.x && y === origin.y) {
+        grid[y][x] = 0;
+        continue;
+      }
+      const cell = baseGrid[y][x];
+      if (cell.fuel === 'water') continue;
+      const rate = effectiveSpreadRate(originCell, cell, windDeg, windSpeed);
+      if (!(rate > 0)) continue;
+      const arrival = (Math.hypot(x - origin.x, y - origin.y) * CELL_M) / rate;
+      if (Number.isFinite(arrival) && arrival <= horizon) {
+        grid[y][x] = Math.round(arrival * 10) / 10;
+      }
+    }
+  }
+  return grid;
+}
+
 function isActiveFire(cell) {
   return cell.fireRisk >= 0.55;
 }
@@ -147,9 +157,7 @@ function isSpottingFuel(fuel) {
 }
 
 /**
- * Check whether a target lies inside a downwind spotting cone from a source.
- * Cone: within +/- 28 degrees of wind direction, distance 3..8 cells.
- * Returns the max ember probability contribution (0..1) or 0.
+ * Physics cone used to gate learned ember probabilities to realistic jump distances.
  */
 function spottingContribution(source, target, windDeg, windSpeed) {
   if (!isActiveFire(source)) return 0;
@@ -166,42 +174,54 @@ function spottingContribution(source, target, windDeg, windSpeed) {
   const dot = clamp(dir.x * w.x + dir.y * w.y, -1, 1);
   const angleDeg = (Math.acos(dot) * 180) / Math.PI;
 
-  // Cone half-angle: widens slightly with wind speed (realistic spotting spread).
-  const coneHalfAngle = 22 + clamp((windSpeed - 18) * 0.6, 0, 12); // 22..34 deg
+  const coneHalfAngle = 22 + clamp((windSpeed - 18) * 0.6, 0, 12);
   if (angleDeg > coneHalfAngle) return 0;
 
-  // Probability falls off with distance and off-axis angle.
-  const distT = (dist - 3) / 5; // 0 at 3 cells, 1 at 8 cells
-  const angleT = angleDeg / coneHalfAngle; // 0 on axis, 1 at edge
-
-  // Stronger spotting from eucalyptus (oily bark/embers).
+  const distT = (dist - 3) / 5;
+  const angleT = angleDeg / coneHalfAngle;
   const fuelBoost = source.fuel === 'eucalyptus' ? 1.0 : 0.75;
-  // Stronger with higher wind.
   const windBoost = clamp((windSpeed - 18) / 20, 0.15, 1.0);
 
-  const prob = fuelBoost * windBoost * (1 - distT * 0.6) * (1 - angleT * 0.55);
-  return clamp(prob, 0, 1);
+  return clamp(fuelBoost * windBoost * (1 - distT * 0.6) * (1 - angleT * 0.55), 0, 1);
 }
 
 /**
- * A cell is "inside the steep V-shaped ravine / chimney" if it has steep local slope
- * OR is flanked by steep walls on its east/west sides (canyon floor between walls).
+ * AI ember spotting: learned downwind jump probability, gated by a 3-9 cell
+ * spotting cone so the neural net cannot ignite arbitrary distant cells.
+ */
+function aiEmberContribution(heatmap, origin, cell, windDeg, windSpeed) {
+  if (windSpeed <= 18 || !isSpottingFuel(cell.fuel)) return 0;
+
+  const dx = cell.x - origin.x;
+  const dy = cell.y - origin.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 3 || dist > 9) return 0;
+
+  const dir = normalize(dx, dy);
+  const w = windVector(windDeg);
+  const alignment = clamp(dir.x * w.x + dir.y * w.y, -1, 1);
+  if (alignment < 0.72) return 0;
+
+  const learned = heatmap.ember?.[cell.y]?.[cell.x] ?? 0;
+  const distanceFalloff = 1 - (dist - 3) / 10;
+  const windBoost = clamp((windSpeed - 18) / 20, 0.15, 1.0);
+  return clamp(learned * alignment * distanceFalloff * windBoost * 0.9, 0, 1);
+}
+
+/**
+ * A cell is inside the steep V-shaped ravine / chimney if it has steep local slope
+ * OR is flanked by steep walls on its east/west sides.
  */
 function isInSteepRavine(grid, x, y) {
   const cell = grid[y][x];
   if (cell.slopeDeg > 18) return true;
 
-  // Flanked by steep walls: check immediate east/west neighbors for steep slopes
-  // and a lower local elevation (canyon floor / gully).
   const left = x > 0 ? grid[y][x - 1] : null;
   const right = x < grid[0].length - 1 ? grid[y][x + 1] : null;
   const leftSteep = left && left.slopeDeg > 18;
   const rightSteep = right && right.slopeDeg > 18;
 
   if (leftSteep && rightSteep) return true;
-
-  // Also consider a steep wall on one side with higher ground on the other
-  // (edge of chimney) while sitting lower than the wall.
   if (leftSteep && left.elevation - cell.elevation > 10) return true;
   if (rightSteep && right.elevation - cell.elevation > 10) return true;
 
@@ -209,16 +229,13 @@ function isInSteepRavine(grid, x, y) {
 }
 
 /**
- * Simulate fire spread over a Nilgiri terrain grid.
+ * Run AI-assisted spread simulation with full diagnostics.
  *
- * @param {Array<Array<object>>} baseGrid - 40x40 grid from createNilgiriGrid()
- * @param {{x:number,y:number}} fireOrigin - ignition cell coordinates
- * @param {number} windDeg - wind direction in degrees (0 = North/upward)
- * @param {number} windSpeed - wind speed in km/h
- * @param {number} minutes - simulation time horizon
- * @returns {Array<Array<object>>} new grid with updated fireRisk, emberRisk, isTrap
+ * @param {Object} [options]
+ * @param {boolean} [options.fogMode] - dense fog / smoke blocks visibility and grows uncertainty
+ * @returns {{grid:Array, heatmap:object, modelTelemetry:object, arrivalGrid:Array}}
  */
-export function simulateFire(baseGrid, fireOrigin, windDeg = 0, windSpeed = 15, minutes = 30) {
+export function simulateFireAI(baseGrid, fireOrigin, windDeg = 0, windSpeed = 15, minutes = 30, options = {}) {
   const size = baseGrid.length;
   if (!size || !baseGrid[0] || baseGrid[0].length !== size) {
     throw new Error('simulateFire expects a square 2D grid');
@@ -227,74 +244,85 @@ export function simulateFire(baseGrid, fireOrigin, windDeg = 0, windSpeed = 15, 
   const ox = clamp(Math.round(fireOrigin?.x ?? 0), 0, size - 1);
   const oy = clamp(Math.round(fireOrigin?.y ?? 0), 0, size - 1);
   const originCell = baseGrid[oy][ox];
+  const origin = { x: ox, y: oy };
+  const fogMode = Boolean(options.fogMode);
 
-  // Clone grid (no mutation of baseGrid).
+  // One batched TFJS inference over all 1,600 digital-twin cells, or reuse a
+  // thermal-recalibrated heatmap supplied by the closed-loop feedback engine.
+  const heatmap = options.precomputedHeatmap || predictFireGrid({
+    grid: baseGrid,
+    origin,
+    windDeg,
+    windSpeed,
+    minutes,
+    fogMode,
+  });
+
   const next = baseGrid.map((row) =>
     row.map((cell) => ({
       ...cell,
       fireRisk: 0,
       emberRisk: 0,
       isTrap: false,
-    }))
+    })),
   );
 
-  // Pass 1: compute fireRisk for every cell.
+  // Pass 1: neural burn probability shaped by the physics arrival envelope.
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      next[y][x].fireRisk = computeFireRisk(originCell, baseGrid[y][x], windDeg, windSpeed, minutes);
-      // Origin is always burning unless it's water (shouldn't happen, but be safe).
+      const base = baseGrid[y][x];
+      const cell = next[y][x];
+      const envelope = arrivalEnvelope(originCell, base, windDeg, windSpeed, minutes);
+      const learnedBurn = heatmap.burn?.[y]?.[x] ?? 0.5;
+
+      // Learned confidence modulates arrival; physics still forbids water/upwind blowout.
+      const aiModulation = 0.62 + learnedBurn * 0.55;
+      cell.fireRisk = clamp(envelope * aiModulation, 0, 1);
+
       if (x === ox && y === oy) {
-        next[y][x].fireRisk = baseGrid[y][x].fuel === 'water' ? 0 : 1;
+        cell.fireRisk = base.fuel === 'water' ? 0 : 1;
       }
-      // Water never carries fire risk.
-      if (baseGrid[y][x].fuel === 'water') {
-        next[y][x].fireRisk = 0;
-      }
+      if (base.fuel === 'water') cell.fireRisk = 0;
+      if (cell.fireRisk < 0.02) cell.fireRisk = 0;
     }
   }
 
-  // Pass 2: downwind ember spotting from active fire on eucalyptus/grassland.
+  // Pass 2: learned ember spotting + physical spotting cone.
+  const sources = [];
   if (windSpeed > 18) {
-    const sources = [];
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         const cell = next[y][x];
-        if (isActiveFire(cell) && isSpottingFuel(cell.fuel)) {
-          sources.push(cell);
-        }
-      }
-    }
-
-    for (let y = 0; y < size; y++) {
-      for (let x = 0; x < size; x++) {
-        const targetBase = baseGrid[y][x];
-        const target = next[y][x];
-
-        // Exclude water and damp shola from ember risk.
-        if (targetBase.fuel === 'water' || targetBase.fuel === 'shola') {
-          target.emberRisk = 0;
-          continue;
-        }
-
-        let maxProb = 0;
-        for (let i = 0; i < sources.length; i++) {
-          const prob = spottingContribution(sources[i], target, windDeg, windSpeed);
-          if (prob > maxProb) maxProb = prob;
-          // Early exit not necessary at this grid size; keep deterministic.
-        }
-
-        // Embers only matter ahead of / outside the already-burning core.
-        // Keep a small residual if already burning, but cap below fireRisk.
-        if (maxProb > 0) {
-          target.emberRisk = clamp(maxProb, 0, 1);
-        }
+        if (isActiveFire(cell) && isSpottingFuel(cell.fuel)) sources.push(cell);
       }
     }
   }
 
-  // Pass 3: canyon "chimney" trap detector.
-  // Flag unburned cells (fireRisk < 0.6) inside steep V-shaped ravine,
-  // upslope of active fire (cell.y < fireOrigin.y), and with fireRisk > 0.12 or emberRisk > 0.35.
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const base = baseGrid[y][x];
+      const cell = next[y][x];
+
+      if (base.fuel === 'water' || base.fuel === 'shola') {
+        cell.emberRisk = 0;
+        continue;
+      }
+
+      let maxProb = 0;
+      for (let i = 0; i < sources.length; i++) {
+        const learned = heatmap.ember?.[y]?.[x] ?? 0.5;
+        const contribution = spottingContribution(sources[i], cell, windDeg, windSpeed) * (0.55 + learned * 0.75);
+        if (contribution > maxProb) maxProb = contribution;
+      }
+
+      const learnedJump = aiEmberContribution(heatmap, origin, base, windDeg, windSpeed);
+      if (learnedJump > maxProb) maxProb = learnedJump;
+
+      cell.emberRisk = clamp(maxProb, 0, 1);
+    }
+  }
+
+  // Pass 3: canyon "chimney" trap detector (unburned upslope ravine cells only).
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const cell = next[y][x];
@@ -309,13 +337,38 @@ export function simulateFire(baseGrid, fireOrigin, windDeg = 0, windSpeed = 15, 
         continue;
       }
 
-      const upslopeOfFire = cell.y < oy;
+      const upslopeOfFire = y < oy;
       const inRavine = isInSteepRavine(baseGrid, x, y);
       const threatened = cell.fireRisk > 0.12 || cell.emberRisk > 0.35;
-
       cell.isTrap = Boolean(upslopeOfFire && inRavine && threatened);
     }
   }
 
-  return next;
+  const arrivalGrid = buildArrivalGrid(baseGrid, origin, windDeg, windSpeed, minutes);
+
+  return {
+    grid: next,
+    heatmap,
+    arrivalGrid,
+    arrival_time_min: arrivalGrid,
+    modelTelemetry: {
+      source: heatmap.source,
+      confidence: heatmap.confidence,
+      inferenceMs: heatmap.inferenceMs,
+      cells: size * size,
+      fogMode,
+      uncertaintyMean: heatmap.uncertaintyMean ?? 0,
+      thermalFeedback: Boolean(options.precomputedHeatmap),
+      calibration: heatmap.calibration || null,
+    },
+  };
 }
+
+/**
+ * Backwards-compatible synchronous API used by the UI and test scripts.
+ */
+export function simulateFire(baseGrid, fireOrigin, windDeg = 0, windSpeed = 15, minutes = 30, options = {}) {
+  return simulateFireAI(baseGrid, fireOrigin, windDeg, windSpeed, minutes, options).grid;
+}
+
+export default simulateFire;

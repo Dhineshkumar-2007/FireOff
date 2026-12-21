@@ -1,582 +1,574 @@
-﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
+﻿import React, { useEffect, useMemo } from 'react';
+import {
+  Circle,
+  CircleMarker,
+  GeoJSON,
+  MapContainer,
+  Pane,
+  Polyline,
+  Tooltip,
+  useMap,
+  useMapEvents,
+} from 'react-leaflet';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 
-/**
- * [MEMBER 3] HTML5 Canvas Tactical Map
- * - 40x40 terrain grid (elevation-tinted fuels)
- * - Fire / ember / trap overlays
- * - A* safe route + ranger/fire markers
- * - Click to move ranger (or set fire origin in "Set Fire Mode")
- * - Arrow keys move ranger
- */
+import {
+  geoBounds,
+  geoCenter,
+  gridCellsToGeoJson,
+  gridToBounds,
+  gridToLatLon,
+  latLonToGrid,
+  pathToLatLngs,
+} from '../utils/geoMapper.js';
 
-const FUEL_COLORS = {
-  eucalyptus: [92, 98, 52], // olive/amber tint
-  shola: [16, 92, 58], // deep emerald green
-  grassland: [52, 72, 58], // dark slate-green
-  water: [34, 211, 238], // bright cyan
-  safe_exit: [34, 197, 94], // glowing green
+const FUEL_FILL = {
+  eucalyptus: 'rgba(138, 128, 48, 0.20)',
+  shola: 'rgba(16, 92, 58, 0.22)',
+  grassland: 'rgba(52, 72, 58, 0.16)',
+  water: 'rgba(34, 211, 238, 0.42)',
+  safe_exit: 'rgba(34, 197, 94, 0.40)',
 };
 
-function clamp(v, min, max) {
-  return Math.max(min, Math.min(max, v));
+const FIRE_STYLE = { color: 'transparent', weight: 0, fillColor: '#ef4444', fillOpacity: 0.42 };
+const EMBER_STYLE = { color: 'transparent', weight: 0, fillColor: '#fbbf24', fillOpacity: 0.38 };
+const TRAP_STYLE = {
+  color: '#fde047',
+  weight: 1,
+  fillColor: '#f59e0b',
+  fillOpacity: 0.34,
+  dashArray: '3 3',
+};
+const FIRELINE_STYLE = {
+  color: '#f8fafc',
+  weight: 4,
+  opacity: 0.92,
+  dashArray: '9 6',
+  className: 'vr-fireline',
+};
+
+function FitSector({ bounds }) {
+  const map = useMap();
+  useEffect(() => {
+    map.fitBounds(bounds, { padding: [14, 14], animate: false });
+  }, [map, bounds]);
+  return null;
 }
 
-function lerp(a, b, t) {
-  return a + (b - a) * t;
+function ClickHandler({ onClick }) {
+  useMapEvents({
+    click(evt) {
+      if (!onClick) return;
+      const cell = latLonToGrid(evt.latlng.lat, evt.latlng.lng);
+      if (cell) onClick(cell);
+    },
+  });
+  return null;
 }
 
-function lerpRgb(a, b, t) {
-  return [
-    Math.round(lerp(a[0], b[0], t)),
-    Math.round(lerp(a[1], b[1], t)),
-    Math.round(lerp(a[2], b[2], t)),
-  ];
-}
+/** Build lightweight marching-squares elevation contour segments from the grid. */
+function buildContourSegments(grid, levels) {
+  const segments = [];
+  const size = grid?.length ?? 0;
+  if (size < 2) return segments;
 
-function rgba(rgb, a) {
-  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
-}
-
-function elevationShade(cell, minElev, maxElev) {
-  const span = Math.max(1, maxElev - minElev);
-  const t = clamp((cell.elevation - minElev) / span, 0, 1);
-  // Higher elevation = slightly brighter/warmer tint; lower = darker/cooler.
-  const lift = lerp(-18, 20, t);
-  return lift;
-}
-
-function fuelColor(cell, minElev, maxElev) {
-  const base = FUEL_COLORS[cell.fuel] || [60, 60, 60];
-  const lift = elevationShade(cell, minElev, maxElev);
-  const shaded = [
-    clamp(base[0] + lift, 0, 255),
-    clamp(base[1] + lift, 0, 255),
-    clamp(base[2] + lift, 0, 255),
-  ];
-  return shaded;
-}
-
-function inBounds(grid, x, y) {
-  return y >= 0 && y < grid.length && x >= 0 && x < (grid[0]?.length ?? 0);
-}
-
-function drawGrid(ctx, grid, cellSize, dprScale) {
-  const size = grid.length;
-  let minElev = Infinity;
-  let maxElev = -Infinity;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const e = grid[y][x].elevation;
-      if (e < minElev) minElev = e;
-      if (e > maxElev) maxElev = e;
-    }
-  }
-
-  // Base terrain
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const cell = grid[y][x];
-      const px = x * cellSize;
-      const py = y * cellSize;
-      ctx.fillStyle = rgba(fuelColor(cell, minElev, maxElev), 1);
-      ctx.fillRect(px, py, cellSize, cellSize);
-
-      // Subtle contour/elevation banding to make ridges/ravines visible.
-      const band = Math.floor(cell.elevation / 25);
-      if (band % 2 === 0) {
-        ctx.fillStyle = 'rgba(255,255,255,0.025)';
-        ctx.fillRect(px, py, cellSize, cellSize);
-      }
-    }
-  }
-
-  // Canyon/chimney wall emphasis (steep slopes) for visual readability.
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const cell = grid[y][x];
-      if (cell.slopeDeg >= 18) {
-        const alpha = clamp((cell.slopeDeg - 18) / 25, 0.08, 0.35);
-        const px = x * cellSize;
-        const py = y * cellSize;
-        ctx.fillStyle = `rgba(15, 23, 42, ${alpha})`;
-        ctx.fillRect(px, py, cellSize, cellSize);
-
-        // Add a faint edge line on very steep walls.
-        if (cell.slopeDeg >= 24) {
-          ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
-          ctx.lineWidth = Math.max(1, dprScale);
-          ctx.strokeRect(px + 0.5, py + 0.5, cellSize - 1, cellSize - 1);
+  for (const level of levels) {
+    for (let y = 0; y < size - 1; y++) {
+      for (let x = 0; x < size - 1; x++) {
+        const e00 = grid[y][x]?.elevation ?? 0;
+        const e10 = grid[y][x + 1]?.elevation ?? 0;
+        const e11 = grid[y + 1][x + 1]?.elevation ?? 0;
+        const e01 = grid[y + 1][x]?.elevation ?? 0;
+        const corners = [
+          { x, y, e: e00 },
+          { x: x + 1, y, e: e10 },
+          { x: x + 1, y: y + 1, e: e11 },
+          { x, y: y + 1, e: e01 },
+        ];
+        const crossings = [];
+        for (let i = 0; i < 4; i++) {
+          const a = corners[i];
+          const b = corners[(i + 1) % 4];
+          const da = a.e - level;
+          const db = b.e - level;
+          if ((da < 0 && db >= 0) || (da >= 0 && db < 0)) {
+            const t = da === db ? 0.5 : Math.abs(da) / (Math.abs(da) + Math.abs(db));
+            crossings.push({
+              x: a.x + (b.x - a.x) * t,
+              y: a.y + (b.y - a.y) * t,
+            });
+          }
+        }
+        for (let i = 0; i + 1 < crossings.length; i += 2) {
+          const p = crossings[i];
+          const q = crossings[i + 1];
+          segments.push([
+            gridToLatLon(p.x, p.y, size),
+            gridToLatLon(q.x, q.y, size),
+          ]);
         }
       }
     }
   }
+  return segments;
+}
 
-  // Water shimmer/stream highlight
+/** Convert a probability layer into local polygons for the offline NN heatmap. */
+function heatmapToGeoJson(size, layer, threshold) {
+  const features = [];
+  if (!Array.isArray(layer)) return { type: 'FeatureCollection', features };
   for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const cell = grid[y][x];
-      if (cell.fuel !== 'water') continue;
-      const px = x * cellSize;
-      const py = y * cellSize;
-      ctx.fillStyle = 'rgba(165, 243, 252, 0.22)';
-      ctx.fillRect(px, py, cellSize, cellSize);
-      ctx.strokeStyle = 'rgba(103, 232, 249, 0.35)';
-      ctx.lineWidth = Math.max(1, dprScale);
-      ctx.beginPath();
-      ctx.moveTo(px + cellSize * 0.2, py + cellSize * 0.7);
-      ctx.lineTo(px + cellSize * 0.8, py + cellSize * 0.3);
-      ctx.stroke();
+    for (let x = 0; x < (layer[y]?.length ?? 0); x++) {
+      const value = layer[y][x] ?? 0;
+      if (value < threshold) continue;
+      const [[south, west], [north, east]] = gridToBounds(x, y, size);
+      features.push({
+        type: 'Feature',
+        properties: { x, y, value },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [[[west, south], [east, south], [east, north], [west, north], [west, south]]],
+        },
+      });
     }
   }
-
-  // Safe-exit markers (glowing)
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const cell = grid[y][x];
-      if (cell.fuel !== 'safe_exit') continue;
-      const cx = x * cellSize + cellSize / 2;
-      const cy = y * cellSize + cellSize / 2;
-      const r = cellSize * 0.32;
-      ctx.save();
-      ctx.shadowColor = 'rgba(34, 197, 94, 0.9)';
-      ctx.shadowBlur = cellSize * 0.8;
-      ctx.fillStyle = 'rgba(34, 197, 94, 0.9)';
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-      ctx.strokeStyle = 'rgba(220, 252, 231, 0.95)';
-      ctx.lineWidth = Math.max(1.5, dprScale * 1.2);
-      ctx.beginPath();
-      ctx.moveTo(cx - r * 0.7, cy);
-      ctx.lineTo(cx + r * 0.7, cy);
-      ctx.moveTo(cx, cy - r * 0.7);
-      ctx.lineTo(cx, cy + r * 0.7);
-      ctx.stroke();
-    }
-  }
-}
-
-function drawFireAndEmbers(ctx, grid, cellSize, frameMs) {
-  const size = grid.length;
-  const pulse = 0.5 + 0.5 * Math.sin(frameMs / 220);
-
-  // Fire overlay
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const cell = grid[y][x];
-      if (cell.fuel === 'water') continue;
-      if (cell.fireRisk <= 0.2) continue;
-      const px = x * cellSize;
-      const py = y * cellSize;
-      const t = clamp((cell.fireRisk - 0.2) / 0.8, 0, 1);
-      const hot = lerpRgb([251, 146, 60], [220, 38, 38], t); // orange -> red
-      const alpha = lerp(0.18, 0.78, t);
-      ctx.fillStyle = rgba(hot, alpha);
-      ctx.fillRect(px, py, cellSize, cellSize);
-
-      // Hot core glow
-      if (cell.fireRisk >= 0.6) {
-        ctx.fillStyle = `rgba(255, 244, 214, ${0.08 + 0.12 * t * pulse})`;
-        ctx.fillRect(px + cellSize * 0.2, py + cellSize * 0.2, cellSize * 0.6, cellSize * 0.6);
-      }
-    }
-  }
-
-  // Ember sparks (downwind spotting risk)
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const cell = grid[y][x];
-      if (cell.fuel === 'water' || cell.fuel === 'shola') continue;
-      if (cell.emberRisk <= 0.3) continue;
-      if (cell.fireRisk >= 0.6) continue; // already active fire
-      const px = x * cellSize;
-      const py = y * cellSize;
-      const t = clamp((cell.emberRisk - 0.3) / 0.7, 0, 1);
-      const a = 0.18 + 0.35 * t * (0.6 + 0.4 * pulse);
-
-      ctx.fillStyle = `rgba(251, 191, 36, ${a})`;
-      ctx.fillRect(px, py, cellSize, cellSize);
-
-      // Spark dots
-      ctx.fillStyle = `rgba(255, 245, 157, ${0.35 + 0.45 * t * pulse})`;
-      const dots = 2 + (cell.emberRisk > 0.6 ? 1 : 0);
-      for (let i = 0; i < dots; i++) {
-        const ox = (0.2 + 0.3 * i) * cellSize + ((i % 2) * 0.15 * cellSize * pulse);
-        const oy = (0.25 + 0.25 * ((i + 1) % 2)) * cellSize + ((i % 2) * -0.08 * cellSize * pulse);
-        ctx.fillRect(px + ox, py + oy, Math.max(1, cellSize * 0.12), Math.max(1, cellSize * 0.12));
-      }
-    }
-  }
-}
-
-function drawTrapOverlay(ctx, grid, cellSize) {
-  const size = grid.length;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const cell = grid[y][x];
-      if (!cell.isTrap) continue;
-      const px = x * cellSize;
-      const py = y * cellSize;
-
-      // Hazard stripes
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(px, py, cellSize, cellSize);
-      ctx.clip();
-      ctx.fillStyle = 'rgba(245, 158, 11, 0.28)';
-      ctx.fillRect(px, py, cellSize, cellSize);
-      ctx.strokeStyle = 'rgba(17, 24, 39, 0.75)';
-      ctx.lineWidth = Math.max(1, cellSize * 0.16);
-      const step = cellSize * 0.45;
-      for (let i = -cellSize; i < cellSize * 2; i += step) {
-        ctx.beginPath();
-        ctx.moveTo(px + i, py);
-        ctx.lineTo(px + i - cellSize, py + cellSize);
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      // Border
-      ctx.strokeStyle = 'rgba(250, 204, 21, 0.9)';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(px + 0.5, py + 0.5, cellSize - 1, cellSize - 1);
-    }
-  }
-}
-
-function drawGridLines(ctx, gridSize, cellSize) {
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let i = 0; i <= gridSize; i++) {
-    const p = i * cellSize + 0.5;
-    ctx.moveTo(p, 0);
-    ctx.lineTo(p, gridSize * cellSize);
-    ctx.moveTo(0, p);
-    ctx.lineTo(gridSize * cellSize, p);
-  }
-  ctx.stroke();
-}
-
-function drawRoute(ctx, route, cellSize) {
-  if (!route || route.length < 2) return;
-  const points = route.map(([x, y]) => ({
-    x: x * cellSize + cellSize / 2,
-    y: y * cellSize + cellSize / 2,
-  }));
-
-  ctx.save();
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-
-  // Outer glow
-  ctx.shadowColor = 'rgba(34, 197, 94, 0.95)';
-  ctx.shadowBlur = cellSize * 0.9;
-  ctx.strokeStyle = 'rgba(74, 222, 128, 0.95)';
-  ctx.lineWidth = Math.max(2, cellSize * 0.28);
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-  for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
-  ctx.stroke();
-
-  // Inner core
-  ctx.shadowBlur = 0;
-  ctx.strokeStyle = 'rgba(220, 252, 231, 0.95)';
-  ctx.lineWidth = Math.max(1, cellSize * 0.1);
-  ctx.stroke();
-
-  // Direction chevrons
-  ctx.fillStyle = 'rgba(240, 253, 244, 0.95)';
-  for (let i = 1; i < points.length - 1; i += 2) {
-    const a = points[i - 1];
-    const b = points[i + 1];
-    const angle = Math.atan2(b.y - a.y, b.x - a.x);
-    const p = points[i];
-    const size = cellSize * 0.22;
-    ctx.save();
-    ctx.translate(p.x, p.y);
-    ctx.rotate(angle);
-    ctx.beginPath();
-    ctx.moveTo(size, 0);
-    ctx.lineTo(-size * 0.7, -size * 0.55);
-    ctx.lineTo(-size * 0.7, size * 0.55);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-  }
-  ctx.restore();
-}
-
-function drawOrigin(ctx, origin, cellSize) {
-  if (!origin) return;
-  const cx = origin.x * cellSize + cellSize / 2;
-  const cy = origin.y * cellSize + cellSize / 2;
-  const r = cellSize * 0.35;
-
-  ctx.save();
-  ctx.shadowColor = 'rgba(249, 115, 22, 1)';
-  ctx.shadowBlur = cellSize * 0.9;
-  ctx.fillStyle = 'rgba(249, 115, 22, 0.95)';
-  ctx.beginPath();
-  ctx.moveTo(cx, cy - r);
-  ctx.quadraticCurveTo(cx + r * 0.9, cy - r * 0.1, cx, cy + r);
-  ctx.quadraticCurveTo(cx - r * 0.9, cy - r * 0.1, cx, cy - r);
-  ctx.fill();
-
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = 'rgba(254, 240, 138, 0.95)';
-  ctx.beginPath();
-  ctx.moveTo(cx, cy - r * 0.45);
-  ctx.quadraticCurveTo(cx + r * 0.4, cy, cx, cy + r * 0.55);
-  ctx.quadraticCurveTo(cx - r * 0.4, cy, cx, cy - r * 0.45);
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawRanger(ctx, rangerPos, cellSize, frameMs) {
-  if (!rangerPos) return;
-  const cx = rangerPos.x * cellSize + cellSize / 2;
-  const cy = rangerPos.y * cellSize + cellSize / 2;
-  const pulse = 0.5 + 0.5 * Math.sin(frameMs / 260);
-  const baseR = cellSize * 0.22;
-
-  ctx.save();
-  // Pulse ring
-  ctx.strokeStyle = `rgba(96, 165, 250, ${0.25 + pulse * 0.35})`;
-  ctx.lineWidth = Math.max(1.5, cellSize * 0.08);
-  ctx.beginPath();
-  ctx.arc(cx, cy, baseR + cellSize * (0.18 + pulse * 0.18), 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Beacon
-  ctx.shadowColor = 'rgba(59, 130, 246, 1)';
-  ctx.shadowBlur = cellSize * 0.9;
-  ctx.fillStyle = 'rgba(59, 130, 246, 0.98)';
-  ctx.beginPath();
-  ctx.arc(cx, cy, baseR, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.shadowBlur = 0;
-  ctx.strokeStyle = 'rgba(219, 234, 254, 0.98)';
-  ctx.lineWidth = Math.max(1.5, cellSize * 0.08);
-  ctx.stroke();
-
-  ctx.fillStyle = 'rgba(239, 246, 255, 0.95)';
-  ctx.beginPath();
-  ctx.arc(cx, cy, Math.max(1.5, cellSize * 0.07), 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawLegendOverlayText(ctx, width, height, dprScale) {
-  // Small on-canvas hint (subtle) to reinforce tactical read.
-  const pad = 8 * dprScale;
-  const text = '40x40 • 100m/cell • 4km x 4km';
-  ctx.save();
-  ctx.font = `${11 * dprScale}px system-ui, sans-serif`;
-  ctx.textBaseline = 'bottom';
-  ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
-  ctx.fillText(text, pad, height - pad);
-  ctx.restore();
+  return { type: 'FeatureCollection', features };
 }
 
 export default function TacticalMap({
   grid,
   safeRoute = [],
+  deploymentPlan = null,
+  autonomous = null,
+  heatmap = null,
+  forecastHeatmap = null,
+  incidents = [],
+  dataMode = 'simulation',
   rangerPos,
   fireOrigin,
   onMoveRanger,
   onSetFireOrigin,
-  interactionMode = 'move', // 'move' | 'fire'
+  interactionMode = 'move',
+  simKey = '',
+  selectedSquadId = '',
+  fogMode = false,
+  safetyStatus = 'UNKNOWN',
+  safetyMarginMinutes = null,
+  estimatedEvacuationTimeMinutes = null,
+  estimatedFireArrivalMinutes = null,
 }) {
-  const canvasRef = useRef(null);
-  const wrapRef = useRef(null);
-  const [sizePx, setSizePx] = useState(640);
-  const [frameMs, setFrameMs] = useState(0);
+  const center = useMemo(() => geoCenter(), []);
+  const bounds = useMemo(() => geoBounds(), []);
+  const canvasRenderer = useMemo(() => L.canvas(), []);
 
-  // Animate embers/pulse.
-  useEffect(() => {
-    let raf = 0;
-    const tick = (t) => {
-      setFrameMs(t);
-      raf = window.requestAnimationFrame(tick);
-    };
-    raf = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(raf);
-  }, []);
+  const fireCells = useMemo(
+    () => gridCellsToGeoJson(grid, (c) => c.fireRisk > 0.18 && c.fuel !== 'water'),
+    [grid],
+  );
+  const emberCells = useMemo(
+    () => gridCellsToGeoJson(
+      grid,
+      (c) => c.emberRisk > 0.28 && c.fireRisk <= 0.6 && c.fuel !== 'water' && c.fuel !== 'shola',
+    ),
+    [grid],
+  );
+  const trapCells = useMemo(() => gridCellsToGeoJson(grid, (c) => c.isTrap), [grid]);
+  const terrainCells = useMemo(() => gridCellsToGeoJson(grid, () => true), [grid]);
+  const nnBurnCells = useMemo(
+    () => heatmapToGeoJson(grid.length, heatmap?.burn, 0.2),
+    [grid.length, heatmap],
+  );
+  const nnEmberCells = useMemo(
+    () => heatmapToGeoJson(grid.length, heatmap?.ember, 0.24),
+    [grid.length, heatmap],
+  );
+  const forecastCells = useMemo(
+    () => heatmapToGeoJson(grid.length, forecastHeatmap, 0.35),
+    [grid.length, forecastHeatmap],
+  );
+  const contourSegments = useMemo(
+    () => buildContourSegments(grid, [1960, 2000, 2040, 2080, 2120, 2160, 2200, 2240, 2280, 2320]),
+    [grid],
+  );
 
-  // Responsive square canvas.
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return undefined;
-
-    const update = () => {
-      const w = el.clientWidth || 640;
-      const next = Math.max(280, Math.floor(w));
-      setSizePx(next);
-    };
-    update();
-
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(() => update());
-      ro.observe(el);
-      return () => ro.disconnect();
-    }
-
-    window.addEventListener('resize', update);
-    return () => window.removeEventListener('resize', update);
-  }, []);
-
-  const gridSize = grid?.length ?? 40;
-
-  const handlers = useMemo(() => {
-    function getCellFromEvent(evt) {
-      const canvas = canvasRef.current;
-      if (!canvas || !grid?.length) return null;
-      const rect = canvas.getBoundingClientRect();
-      const relX = clamp(evt.clientX - rect.left, 0, rect.width - 0.001);
-      const relY = clamp(evt.clientY - rect.top, 0, rect.height - 0.001);
-      const x = Math.floor((relX / rect.width) * gridSize);
-      const y = Math.floor((relY / rect.height) * gridSize);
-      if (!inBounds(grid, x, y)) return null;
-      return { x, y };
-    }
-
-    function handleClick(evt) {
-      const cell = getCellFromEvent(evt);
-      if (!cell) return;
-      if (interactionMode === 'fire') {
-        onSetFireOrigin?.(cell);
-      } else {
-        onMoveRanger?.(cell);
-      }
-    }
-
-    function handleKeyDown(evt) {
-      if (!rangerPos) return;
-      const key = evt.key;
-      let dx = 0;
-      let dy = 0;
-      if (key === 'ArrowUp') dy = -1;
-      else if (key === 'ArrowDown') dy = 1;
-      else if (key === 'ArrowLeft') dx = -1;
-      else if (key === 'ArrowRight') dx = 1;
-      else return;
-
-      const nx = clamp(rangerPos.x + dx, 0, gridSize - 1);
-      const ny = clamp(rangerPos.y + dy, 0, gridSize - 1);
-      if (nx === rangerPos.x && ny === rangerPos.y) return;
-      evt.preventDefault();
-      onMoveRanger?.({ x: nx, y: ny });
-    }
-
-    return { handleClick, handleKeyDown };
-  }, [grid, gridSize, interactionMode, onMoveRanger, onSetFireOrigin, rangerPos]);
-
-  // Draw.
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !grid?.length) return;
-
-    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    const w = sizePx;
-    const h = sizePx;
-    canvas.width = Math.floor(w * dpr);
-    canvas.height = Math.floor(h * dpr);
-    canvas.style.width = `${w}px`;
-    canvas.style.height = `${h}px`;
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
-    const cellSize = w / gridSize;
-    drawGrid(ctx, grid, cellSize, dpr);
-    drawFireAndEmbers(ctx, grid, cellSize, frameMs);
-    drawTrapOverlay(ctx, grid, cellSize);
-    drawGridLines(ctx, gridSize, cellSize);
-    drawRoute(ctx, safeRoute, cellSize);
-    drawOrigin(ctx, fireOrigin, cellSize);
-    drawRanger(ctx, rangerPos, cellSize, frameMs);
-    drawLegendOverlayText(ctx, w, h, 1);
-  }, [grid, safeRoute, rangerPos, fireOrigin, sizePx, gridSize, frameMs]);
+  const revision = simKey || `cells-${grid.length}-${fireCells.features.length}`;
+  const safePath = pathToLatLngs(safeRoute);
+  const fireline = deploymentPlan?.fireline || [];
+  const squads = deploymentPlan?.squads || [];
+  const tankers = deploymentPlan?.tankers || [];
+  const drones = autonomous?.drones || [];
+  const fogSectors = (autonomous?.fogSectors || []).filter((sector) => sector.strength > 0.2);
 
   return (
-    <div ref={wrapRef} style={{ width: '100%' }}>
-      <div
-        style={{
-          border: '1px solid #334155',
-          borderRadius: 12,
-          padding: 8,
-          background: 'linear-gradient(180deg, #0b1220 0%, #0f172a 100%)',
-          boxShadow: '0 0 0 1px rgba(148,163,184,0.08), 0 10px 30px rgba(0,0,0,0.35)',
-        }}
+    <div className="vr-map-shell">
+      <div className="vr-map-status">
+        <span className="vr-map-status__offline">
+          {dataMode === 'real'
+            ? 'REAL DATA • OBSERVED INCIDENTS + PREDICTED HEATMAP • OFFLINE VECTOR TERRAIN'
+            : 'SIMULATION • LOCAL NN HEATMAP • ZERO EXTERNAL TILES'}
+        </span>
+        <span>
+          {fogMode
+            ? 'HOUR 12: DENSE FOG / COMMS BLACKOUT'
+            : `CLICK MAP: ${interactionMode === 'fire' ? 'SET IGNITION' : 'MOVE LEAD'}`}
+        </span>
+        <span className={`vr-map-status__safety ${safetyStatus === 'SAFE' ? 'safety--safe' : safetyStatus === 'WARNING' ? 'safety--warn' : safetyStatus === 'UNSAFE' ? 'safety--danger' : 'safety--unknown'}`}>
+          <span className="status-dot" style={{ marginRight: 6 }} />
+          ROUTE SAFETY: {safetyStatus}
+          {safetyMarginMinutes != null && ` (margin: ${safetyMarginMinutes.toFixed(1)}min)`}
+        </span>
+      </div>
+
+      <MapContainer
+        center={center}
+        zoom={14}
+        minZoom={13}
+        maxZoom={17}
+        className="vr-leaflet-map"
+        scrollWheelZoom
+        attributionControl={false}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginBottom: 8, alignItems: 'center' }}>
-          <div style={{ fontSize: 12, color: '#93c5fd', letterSpacing: 0.4, fontWeight: 700 }}>
-            TACTICAL TERRAIN MAP
-          </div>
-          <div style={{ fontSize: 11, color: '#94a3b8' }}>
-            {interactionMode === 'fire' ? 'Click map to set fire origin' : 'Click map / use arrow keys to move ranger'}
-          </div>
-        </div>
+        <FitSector bounds={bounds} />
 
-        <canvas
-          ref={canvasRef}
-          onClick={handlers.handleClick}
-          onKeyDown={handlers.handleKeyDown}
-          tabIndex={0}
-          aria-label="Tactical fire map. Click to place ranger or fire origin. Use arrow keys to move ranger."
-          style={{
-            width: '100%',
-            height: 'auto',
-            display: 'block',
-            borderRadius: 8,
-            cursor: interactionMode === 'fire' ? 'crosshair' : 'pointer',
-            outline: 'none',
-            touchAction: 'manipulation',
-            background: '#020617',
-          }}
-        />
+        <Pane name="terrain" style={{ zIndex: 350 }}>
+          <GeoJSON
+            key={`terrain-${revision}`}
+            data={terrainCells}
+            renderer={canvasRenderer}
+            style={(feature) => ({
+              color: 'rgba(148,163,184,0.10)',
+              weight: 0.5,
+              fillColor: FUEL_FILL[feature.properties.fuel] || 'rgba(100,116,139,0.12)',
+              fillOpacity: feature.properties.fuel === 'water' || feature.properties.fuel === 'safe_exit' ? 0.55 : 0.42,
+            })}
+          />
+        </Pane>
 
-        <div
-          style={{
-            marginTop: 8,
-            display: 'grid',
-            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-            gap: 6,
-            fontSize: 11,
-            color: '#cbd5e1',
-          }}
-        >
-          <LegendSwatch color="#5c6234" label="Eucalyptus (volatile)" />
-          <LegendSwatch color="#105c3a" label="Shola (damp barrier)" />
-          <LegendSwatch color="#34483a" label="Grassland" />
-          <LegendSwatch color="#22d3ee" label="Water / stream" />
-          <LegendSwatch color="#22c55e" label="Safe exit / route" />
-          <LegendSwatch color="#f59e0b" label="Trap / ember risk" />
-        </div>
+        <Pane name="elevation-contours" style={{ zIndex: 365 }}>
+          {contourSegments.map((segment, index) => (
+            <Polyline
+              key={`contour-${revision}-${index}`}
+              positions={segment}
+              interactive={false}
+              pathOptions={{
+                color: 'rgba(226,232,240,0.22)',
+                weight: 1,
+                opacity: 0.55,
+                className: 'vr-elevation-contour',
+              }}
+            />
+          ))}
+        </Pane>
+
+        <Pane name="nn-heatmap" style={{ zIndex: 385 }}>
+          <GeoJSON
+            key={`nn-burn-${revision}`}
+            data={nnBurnCells}
+            renderer={canvasRenderer}
+            style={(feature) => ({
+              color: 'transparent',
+              weight: 0,
+              fillColor: '#fb923c',
+              fillOpacity: 0.06 + Math.min(0.34, feature.properties.value * 0.36),
+            })}
+          />
+          <GeoJSON
+            key={`nn-ember-${revision}`}
+            data={nnEmberCells}
+            renderer={canvasRenderer}
+            style={(feature) => ({
+              color: 'transparent',
+              weight: 0,
+              fillColor: '#fde047',
+              fillOpacity: 0.05 + Math.min(0.3, feature.properties.value * 0.32),
+            })}
+          />
+        </Pane>
+
+        {forecastCells.features.length > 0 && (
+          <Pane name="forecast" style={{ zIndex: 390 }}>
+            <GeoJSON
+              key={`forecast-${revision}`}
+              data={forecastCells}
+              renderer={canvasRenderer}
+              style={(feature) => ({
+                color: 'transparent',
+                weight: 0,
+                fillColor: feature.properties.value >= 0.75 ? '#ef4444' : '#a855f7',
+                fillOpacity: 0.08 + Math.min(0.4, feature.properties.value * 0.42),
+              })}
+            >
+              <Tooltip>
+                Predicted occurrence {Math.round(feature.properties.value * 100)}% • cell {feature.properties.x},{feature.properties.y}
+              </Tooltip>
+            </GeoJSON>
+          </Pane>
+        )}
+
+        <Pane name="fog" style={{ zIndex: 400 }}>
+          {fogSectors.map((sector) => (
+            <Circle
+              key={sector.id}
+              center={gridToLatLon(sector.x, sector.y)}
+              radius={sector.radius * 100}
+              pathOptions={{
+                color: 'rgba(226,232,240,0.55)',
+                weight: 1,
+                fillColor: '#cbd5e1',
+                fillOpacity: 0.14 + sector.strength * 0.12,
+                dashArray: '4 6',
+              }}
+            >
+              <Tooltip>Fog sector {sector.id} • information gain priority</Tooltip>
+            </Circle>
+          ))}
+        </Pane>
+
+        <Pane name="fire-overlay" style={{ zIndex: 410 }}>
+          <GeoJSON
+            key={`fire-${revision}`}
+            data={fireCells}
+            renderer={canvasRenderer}
+            style={() => FIRE_STYLE}
+          />
+          <GeoJSON
+            key={`ember-${revision}`}
+            data={emberCells}
+            renderer={canvasRenderer}
+            style={() => EMBER_STYLE}
+          />
+          <GeoJSON
+            key={`trap-${revision}`}
+            data={trapCells}
+            renderer={canvasRenderer}
+            style={() => TRAP_STYLE}
+          />
+        </Pane>
+
+        <Pane name="routes" style={{ zIndex: 430 }}>
+          {safePath.length > 1 && (
+            <Polyline
+              positions={safePath}
+              pathOptions={{ color: '#4ade80', weight: 6, opacity: 0.88, className: 'vr-safe-route' }}
+            />
+          )}
+
+          {drones.map((drone) => (
+            <React.Fragment key={`drone-scan-${drone.id}-${revision}`}>
+              <Circle
+                center={gridToLatLon(drone.position.x, drone.position.y)}
+                radius={190}
+                interactive={false}
+                pathOptions={{
+                  color: drone.color,
+                  weight: 1.2,
+                  opacity: 0.55,
+                  fillColor: drone.color,
+                  fillOpacity: 0.08,
+                  dashArray: '3 6',
+                  className: 'vr-drone-scan-cone',
+                }}
+              />
+              <Polyline
+                positions={pathToLatLngs(drone.path)}
+                pathOptions={{
+                  color: drone.color,
+                  weight: 2.4,
+                  opacity: 0.92,
+                  dashArray: '2 7',
+                  className: 'vr-drone-route',
+                }}
+              />
+            </React.Fragment>
+          ))}
+
+          {fireline.length > 1 && (
+            <Polyline
+              positions={fireline.map((p) => gridToLatLon(p.x, p.y))}
+              pathOptions={FIRELINE_STYLE}
+            />
+          )}
+
+          {squads.map((squad) => {
+            const route = squad.deploymentPath || [];
+            const escape = squad.escapeRoute || [];
+            const active = squad.squadId === selectedSquadId;
+            return (
+              <React.Fragment key={squad.squadId}>
+                {route.length > 1 && (
+                  <Polyline
+                    positions={pathToLatLngs(route)}
+                    pathOptions={{
+                      color: '#38bdf8',
+                      weight: active ? 5 : 3,
+                      opacity: active ? 0.95 : 0.7,
+                      dashArray: '3 8',
+                      className: 'vr-deploy-route',
+                    }}
+                  />
+                )}
+                {escape.length > 1 && (
+                  <Polyline
+                    positions={pathToLatLngs(escape)}
+                    pathOptions={{
+                      color: '#22c55e',
+                      weight: active ? 5 : 3,
+                      opacity: active ? 0.95 : 0.72,
+                      className: 'vr-escape-route',
+                    }}
+                  />
+                )}
+              </React.Fragment>
+            );
+          })}
+
+          {tankers.map((tanker, index) => {
+            const nearest = squads.reduce((best, squad) => {
+              if (typeof squad.tankerDistanceMeters !== 'number') return best;
+              return best === null || squad.tankerDistanceMeters < best ? squad.tankerDistanceMeters : best;
+            }, null);
+            return (
+              <CircleMarker
+                key={tanker.id || `tanker-${index}`}
+                center={gridToLatLon(tanker.x, tanker.y)}
+                radius={8}
+                pathOptions={{
+                  color: '#cffafe',
+                  fillColor: '#22d3ee',
+                  fillOpacity: 0.95,
+                  weight: 2,
+                  className: 'vr-tanker-marker',
+                }}
+              >
+                <Tooltip>
+                  {tanker.name} • nearest crew {nearest != null ? `${nearest} m` : 'n/a'}
+                </Tooltip>
+              </CircleMarker>
+            );
+          })}
+
+          {fireline.map((p, index) => (
+            <CircleMarker
+              key={`fireline-${revision}-${index}`}
+              center={gridToLatLon(p.x, p.y)}
+              radius={4}
+              pathOptions={{ color: '#f8fafc', fillColor: '#ef4444', fillOpacity: 0.92, weight: 1 }}
+            >
+              <Tooltip>{p.anchored ? 'Barrier-anchored fireline' : 'Cut fireline'} ({p.x}, {p.y})</Tooltip>
+            </CircleMarker>
+          ))}
+        </Pane>
+
+        <Pane name="units" style={{ zIndex: 450 }}>
+          {squads.map((squad) => {
+            const active = squad.squadId === selectedSquadId;
+            return (
+              <CircleMarker
+                key={`squad-${squad.squadId}`}
+                center={gridToLatLon(squad.position.x, squad.position.y)}
+                radius={active ? 10 : 7}
+                pathOptions={{
+                  color: active ? '#fff7ed' : '#dcfce7',
+                  fillColor: active ? '#f97316' : '#22c55e',
+                  fillOpacity: 1,
+                  weight: 2,
+                  className: active ? 'vr-squad-marker vr-squad-marker--active' : 'vr-squad-marker',
+                }}
+              >
+                <Tooltip permanent={active} direction="top" offset={[0, -8]}>
+                  {squad.squadId} • {squad.sector}
+                </Tooltip>
+              </CircleMarker>
+            );
+          })}
+
+          {drones.map((drone) => (
+            <CircleMarker
+              key={`drone-${drone.id}-${revision}`}
+              center={gridToLatLon(drone.position.x, drone.position.y)}
+              radius={6}
+              pathOptions={{
+                color: '#fdf4ff',
+                fillColor: drone.color,
+                fillOpacity: 1,
+                weight: 2,
+                className: 'vr-drone-marker',
+              }}
+            >
+              <Tooltip>
+                {drone.callsign} • {drone.status} • battery {drone.battery}% • info gain {drone.infoGain}
+              </Tooltip>
+            </CircleMarker>
+          ))}
+
+          {incidents.map((incident) => (
+            <CircleMarker
+              key={incident.incident_id}
+              center={[incident.latitude, incident.longitude]}
+              radius={8}
+              pathOptions={{
+                color: '#fee2e2',
+                fillColor: '#dc2626',
+                fillOpacity: 0.9,
+                weight: 2,
+                className: 'vr-incident-marker',
+              }}
+            >
+              <Tooltip>
+                OBSERVED • {incident.source} • {incident.incident_id} • {new Date(incident.observed_at).toLocaleString()}
+              </Tooltip>
+            </CircleMarker>
+          ))}
+
+          {fireOrigin && (
+            <CircleMarker
+              center={gridToLatLon(fireOrigin.x, fireOrigin.y)}
+              radius={10}
+              pathOptions={{ color: '#fed7aa', fillColor: '#f97316', fillOpacity: 1, weight: 2 }}
+            >
+              <Tooltip>FIRE ORIGIN ({fireOrigin.x}, {fireOrigin.y})</Tooltip>
+            </CircleMarker>
+          )}
+
+          {rangerPos && (
+            <CircleMarker
+              center={gridToLatLon(rangerPos.x, rangerPos.y)}
+              radius={8}
+              pathOptions={{ color: '#dbeafe', fillColor: '#3b82f6', fillOpacity: 1, weight: 2 }}
+            >
+              <Tooltip>LEAD / RANGER ({rangerPos.x}, {rangerPos.y})</Tooltip>
+            </CircleMarker>
+          )}
+        </Pane>
+
+        <ClickHandler onClick={interactionMode === 'fire' ? onSetFireOrigin : onMoveRanger} />
+      </MapContainer>
+
+      <div className="vr-map-legend" aria-label="Map legend">
+        {dataMode === 'real' && <Legend color="#a855f7" label="Predicted occurrence" />}
+        {dataMode === 'real' && <Legend color="#dc2626" label="Observed incident" />}
+        <Legend color="#fb923c" label="NN burn heatmap" />
+        <Legend color="#ef4444" label="Fire spread" />
+        <Legend color="#fbbf24" label="Ember / trap" />
+        <Legend color="#f0abfc" label="MARL drone path / scan cone" />
+        <Legend color="#8b7a2c" label="Eucalyptus fuel" />
+        <Legend color="#116b45" label="Damp shola barrier" />
+        <Legend color="rgba(226,232,240,0.35)" label="Ooty elevation contour" />
+        <Legend color="#22d3ee" label="Water / tanker (road node)" />
+        <Legend color="#f8fafc" label="Containment fireline" />
+        <Legend color="#38bdf8" label="Deployment route" />
+        <Legend color="#4ade80" label="A* escape route" />
       </div>
     </div>
   );
 }
 
-function LegendSwatch({ color, label }) {
+function Legend({ color, label }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-      <span
-        style={{
-          width: 10,
-          height: 10,
-          borderRadius: 2,
-          background: color,
-          boxShadow: '0 0 0 1px rgba(255,255,255,0.15) inset',
-          flex: '0 0 auto',
-        }}
-      />
-      <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
+    <div className="vr-legend-row">
+      <span className="legend-swatch" style={{ background: color, color }} />
+      <span>{label}</span>
     </div>
   );
 }

@@ -1,8 +1,9 @@
-﻿import React, { useMemo, useState } from 'react';
+﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { triggerRangerAlert } from '../utils/alerts.js';
 
 /**
- * [MEMBER 3] High-Contrast Fog/Smoke Glance HUD
- * Full-screen glanceable mode for low-visibility conditions.
+ * Field Squad HUD: high-contrast, glanceable LCES escape routing for ground crews.
+ * Fully offline — vibration + offline voice are handled by utils/alerts.js.
  */
 
 function clamp(n, min, max) {
@@ -17,8 +18,7 @@ function normalizeBearing(bearing) {
 
 function bearingToCardinal(bearing) {
   const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-  const idx = Math.round(normalizeBearing(bearing) / 45) % 8;
-  return dirs[idx];
+  return dirs[Math.round(normalizeBearing(bearing) / 45) % 8];
 }
 
 function paletteForLevel(level) {
@@ -28,7 +28,7 @@ function paletteForLevel(level) {
       bg2: '#7f1d1d',
       text: '#fff7f7',
       accent: '#fecaca',
-      panel: 'rgba(0,0,0,0.20)',
+      panel: 'rgba(0,0,0,0.22)',
       label: 'CANYON TRAP',
       sub: 'RAVINE / FIRE ENCROACHMENT',
     };
@@ -39,7 +39,7 @@ function paletteForLevel(level) {
       bg2: '#78350f',
       text: '#fffbeb',
       accent: '#fde68a',
-      panel: 'rgba(0,0,0,0.18)',
+      panel: 'rgba(0,0,0,0.20)',
       label: 'EMBER WARNING',
       sub: 'MOVE WITH CAUTION',
     };
@@ -49,7 +49,7 @@ function paletteForLevel(level) {
     bg2: '#064e3b',
     text: '#ecfdf5',
     accent: '#bbf7d0',
-    panel: 'rgba(0,0,0,0.16)',
+    panel: 'rgba(0,0,0,0.18)',
     label: 'SAFE CORRIDOR',
     sub: 'FOLLOW ESCAPE BEARING',
   };
@@ -69,110 +69,121 @@ export default function GlanceHud({
   distanceMeters = 0,
   alertLevel = 'SAFE',
   targetType = 'safe_exit',
+  squad = null,
+  squads = [],
+  squadRisk = null,
+  fogMode = false,
+  selectedSquadId = '',
+  onSelectSquad,
+  waterDistanceMeters = 0,
+  tankerDistanceMeters = 0,
+  tankerName = '—',
+  containmentPercent = 0,
+  lcesBreach = false,
+  isOffline = true,
   onExitHud,
   onTestAlert,
+  onBreachAlert,
 }) {
   const [pulseOn, setPulseOn] = useState(true);
-
-  useEffect(() => {
-    if (alertLevel !== 'TRAP') {
-      setPulseOn(true);
-      return undefined;
-    }
-    const id = window.setInterval(() => setPulseOn((v) => !v), 450);
-    return () => window.clearInterval(id);
-  }, [alertLevel]);
+  const lastBreachAtRef = useRef(0);
+  const BREACH_COOLDOWN_MS = 8000;
 
   const bearing = normalizeBearing(nextBearing);
   const cardinal = bearingToCardinal(bearing);
   const distanceText = formatDistance(distanceMeters);
   const palette = paletteForLevel(alertLevel);
 
-  const targetLabel = targetType === 'water' ? 'WATER STREAM' : 'SAFE EXIT';
-  const mainLine = `${bearing}\u00B0 ${cardinal} \u2022 ${distanceText} TO ${targetLabel}`;
+  const targetLabel = targetType === 'water' ? 'WATER STREAM' : targetType === 'safe_exit' ? 'ROAD EXIT' : 'SAFE ZONE';
+  const mainLine = `${bearing}° ${cardinal} • ${distanceText} TO ${targetLabel}`;
 
-  const bg = useMemo(() => {
-    if (alertLevel === 'TRAP') {
-      return pulseOn ? palette.bg : palette.bg2;
+  useEffect(() => {
+    if (alertLevel !== 'TRAP' && !lcesBreach) {
+      setPulseOn(true);
+      return undefined;
     }
+    const id = window.setInterval(() => setPulseOn((v) => !v), 450);
+    return () => window.clearInterval(id);
+  }, [alertLevel, lcesBreach]);
+
+  // Multi-sensory LCES breach alert: vibration + offline voice, cooldown protected.
+  useEffect(() => {
+    if (!lcesBreach) return;
+    const now = Date.now();
+    if (now - lastBreachAtRef.current < BREACH_COOLDOWN_MS) return;
+    lastBreachAtRef.current = now;
+
+    if (typeof onBreachAlert === 'function') {
+      onBreachAlert();
+    } else {
+      triggerRangerAlert('TRAP', bearing, distanceMeters);
+    }
+  }, [lcesBreach, onBreachAlert, bearing, distanceMeters]);
+
+  const background = useMemo(() => {
+    if ((alertLevel === 'TRAP' || lcesBreach) && !pulseOn) return palette.bg2;
     return `linear-gradient(180deg, ${palette.bg} 0%, ${palette.bg2} 100%)`;
-  }, [alertLevel, pulseOn, palette]);
+  }, [alertLevel, lcesBreach, pulseOn, palette]);
+
+  const statusLabel = lcesBreach ? 'LCES BUFFER BREACH' : palette.label;
 
   return (
     <div
       role="region"
-      aria-label="Glance HUD mode"
+      aria-label="Field squad escape HUD"
+      className="hud-shell-inner"
       style={{
-        minHeight: 'calc(100vh - 190px)',
+        minHeight: 'calc(100vh - 220px)',
         borderRadius: 16,
         padding: 16,
-        background: bg,
+        background,
         color: palette.text,
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        boxShadow: 'inset 0 0 0 2px rgba(255,255,255,0.15), 0 12px 40px rgba(0,0,0,0.35)',
+        boxShadow: 'inset 0 0 0 2px rgba(255,255,255,0.16), 0 12px 40px rgba(0,0,0,0.35)',
         transition: 'background 120ms linear',
       }}
     >
-      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
+      <div className="hud-header">
         <div>
-          <div
-            style={{
-              fontSize: 14,
-              fontWeight: 800,
-              letterSpacing: 1.2,
-              color: palette.accent,
-              textTransform: 'uppercase',
-            }}
-          >
-            Glance Fog HUD
+          <div className="hud-eyebrow" style={{ color: palette.accent }}>
+            Field Squad HUD
           </div>
-          <div style={{ fontSize: 12, opacity: 0.9, marginTop: 4 }}>
-            Zero-visibility mode • Read in 1 second
-          </div>
+          <div className="hud-subline">Zero-visibility LCES escape • read in 1 second</div>
         </div>
 
-        <button
-          onClick={onExitHud}
-          style={{
-            border: '1px solid rgba(255,255,255,0.35)',
-            background: 'rgba(0,0,0,0.2)',
-            color: palette.text,
-            borderRadius: 10,
-            padding: '10px 12px',
-            fontWeight: 700,
-            cursor: 'pointer',
-          }}
-        >
-          Back to Map
-        </button>
+        <div className="hud-header-actions">
+          <label className="hud-select-wrap">
+            <span className="sr-only">Select squad</span>
+            <select
+              className="hud-select"
+              value={selectedSquadId || squad?.squadId || ''}
+              onChange={(e) => onSelectSquad?.(e.target.value)}
+              aria-label="Select squad"
+            >
+              {(squads.length ? squads : squad ? [squad] : []).map((item) => (
+                <option key={item.squadId} value={item.squadId}>
+                  {item.squadId}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className="hud-ghost-btn" onClick={onExitHud}>
+            Exit to Command
+          </button>
+        </div>
       </div>
 
-      <div style={{ textAlign: 'center', padding: '12px 8px' }}>
+      <div className="hud-compass-zone">
         <div
+          className="hud-compass"
           style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: 'min(58vw, 280px)',
-            height: 'min(58vw, 280px)',
-            borderRadius: '50%',
             background: palette.panel,
-            border: '2px solid rgba(255,255,255,0.25)',
-            boxShadow: '0 0 0 6px rgba(0,0,0,0.08) inset',
-            margin: '8px auto 14px',
-            position: 'relative',
+            borderColor: 'rgba(255,255,255,0.28)',
           }}
         >
-          <div
-            style={{
-              position: 'absolute',
-              inset: 14,
-              borderRadius: '50%',
-              border: '1px dashed rgba(255,255,255,0.25)',
-            }}
-          />
+          <div className="hud-compass-inner" />
           <div
             aria-hidden="true"
             style={{
@@ -186,121 +197,85 @@ export default function GlanceHud({
               fontSize: 'min(28vw, 150px)',
               lineHeight: 1,
               textShadow: '0 4px 18px rgba(0,0,0,0.35)',
-              filter: 'drop-shadow(0 0 8px rgba(255,255,255,0.15))',
+              filter: 'drop-shadow(0 0 8px rgba(255,255,255,0.16))',
             }}
           >
             <span style={{ transform: 'translateY(-6px)' }}>↑</span>
           </div>
-          <div
-            style={{
-              position: 'absolute',
-              bottom: 16,
-              left: 0,
-              right: 0,
-              textAlign: 'center',
-              fontSize: 14,
-              fontWeight: 800,
-              letterSpacing: 1.2,
-              color: palette.accent,
-            }}
-          >
-            {cardinal}
-          </div>
+          <div className="hud-cardinal" style={{ color: palette.accent }}>{cardinal}</div>
         </div>
 
-        <div
-          style={{
-            fontSize: clamp(Math.round((typeof window !== 'undefined' ? window.innerWidth : 400) / 12), 28, 54),
-            lineHeight: 1.05,
-            fontWeight: 900,
-            letterSpacing: 0.5,
-            textShadow: '0 2px 10px rgba(0,0,0,0.28)',
-            marginBottom: 10,
-            wordBreak: 'break-word',
-          }}
-        >
-          {mainLine}
-        </div>
+        <div className="hud-mainline">{mainLine}</div>
 
         <div
+          className={`hud-banner ${lcesBreach ? 'hud-banner--breach' : ''}`}
           style={{
-            display: 'inline-block',
-            padding: '10px 14px',
-            borderRadius: 999,
-            background: 'rgba(0,0,0,0.2)',
-            border: '1px solid rgba(255,255,255,0.22)',
-            fontSize: 14,
-            fontWeight: 800,
-            letterSpacing: 1.1,
-            textTransform: 'uppercase',
             color: palette.accent,
-          }}
-        >
-          {palette.label}
-        </div>
-
-        <div style={{ marginTop: 10, fontSize: 14, fontWeight: 700, opacity: 0.95 }}>
-          {palette.sub}
-        </div>
-      </div>
-
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-        <div
-          style={{
-            background: 'rgba(0,0,0,0.18)',
-            border: '1px solid rgba(255,255,255,0.18)',
-            borderRadius: 12,
-            padding: 12,
-          }}
-        >
-          <div style={{ fontSize: 11, opacity: 0.85, letterSpacing: 0.8, textTransform: 'uppercase' }}>Bearing</div>
-          <div style={{ fontSize: 28, fontWeight: 900, marginTop: 2 }}>{bearing}°</div>
-        </div>
-        <div
-          style={{
-            background: 'rgba(0,0,0,0.18)',
-            border: '1px solid rgba(255,255,255,0.18)',
-            borderRadius: 12,
-            padding: 12,
-          }}
-        >
-          <div style={{ fontSize: 11, opacity: 0.85, letterSpacing: 0.8, textTransform: 'uppercase' }}>Distance</div>
-          <div style={{ fontSize: 28, fontWeight: 900, marginTop: 2 }}>{distanceText}</div>
-        </div>
-      </div>
-
-      <div style={{ marginTop: 12, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-        <button
-          onClick={onTestAlert}
-          style={{
-            flex: '1 1 180px',
-            border: '1px solid rgba(255,255,255,0.28)',
             background: 'rgba(0,0,0,0.22)',
-            color: palette.text,
-            borderRadius: 10,
-            padding: '12px 14px',
-            fontWeight: 800,
-            cursor: 'pointer',
+            borderColor: 'rgba(255,255,255,0.24)',
           }}
         >
+          {statusLabel}
+        </div>
+        <div className="hud-banner-sub">{lcesBreach ? 'MOVE NOW • VIBRATION + VOICE ACTIVE' : palette.sub}</div>
+
+        {fogMode && (
+          <div className="hud-fog-warning" role="status">
+            <strong>HOUR 12 TWIST: DENSE FOG / COMMS BLACKOUT.</strong>
+            Visual range under 20m. No command uplink. Use compass bearing and preloaded A* packet.
+          </div>
+        )}
+
+        {squadRisk && (
+          <div className={`hud-forecast hud-forecast--${squadRisk.level.toLowerCase()}`}>
+            <span>15-MIN SAFETY AGENT</span>
+            <strong>{Math.round((squadRisk.risk || 0) * 100)}% entrapment risk</strong>
+            <div>{squadRisk.reason}</div>
+            <em>{squadRisk.advice}</em>
+          </div>
+        )}
+      </div>
+
+      <div className="hud-task-grid">
+        <HudMetric label="Assigned Sector" value={squad?.sector || 'UNASSIGNED'} />
+        <HudMetric label="Task" value={squad?.task || 'STANDBY'} />
+        <HudMetric label="Containment" value={`${Math.round(containmentPercent)}%`} />
+        <HudMetric label="Water Refill" value={formatDistance(waterDistanceMeters)} />
+        <HudMetric label="Tanker Link" value={formatDistance(tankerDistanceMeters)} />
+        <HudMetric label="Tanker Node" value={tankerName} small />
+        <HudMetric label="15-Min Forecast" value={`${Math.round((squadRisk?.risk || 0) * 100)}%`} />
+        <HudMetric label="Comms" value={fogMode ? 'BLACKOUT' : 'LOCAL MESH'} small />
+      </div>
+
+      {lcesBreach && (
+        <div className="hud-breach-callout" role="alert">
+          <strong>LCES SAFETY BUFFER BREACHED.</strong> Fire, embers, or a ravine trap is inside
+          the crew buffer. Haptic and offline voice alerts have been issued. Move along the compass
+          bearing immediately.
+        </div>
+      )}
+
+      <div className="hud-footer">
+        <button type="button" className="hud-ghost-btn hud-ghost-btn--wide" onClick={onTestAlert}>
           Test Audio & Haptic Alert
         </button>
-        <div
-          style={{
-            flex: '2 1 220px',
-            fontSize: 12,
-            opacity: 0.9,
-            alignSelf: 'center',
-            lineHeight: 1.35,
-          }}
-        >
-          {alertLevel === 'TRAP'
-            ? 'Immediate danger nearby. Move now along the indicated bearing.'
-            : alertLevel === 'WARNING'
-            ? 'Embers or fire risk nearby. Keep moving toward safer ground.'
-            : 'Corridor stable. Continue to the safe exit.'}
+        <div className="hud-mode-pill">
+          {fogMode
+            ? 'COMMS BLACKOUT • PRELOADED PACKET ONLY'
+            : isOffline
+              ? 'AIRPLANE MODE • FULLY OFFLINE'
+              : 'ONLINE • OFFLINE CACHE READY'}
         </div>
       </div>
+    </div>
+  );
+}
+
+function HudMetric({ label, value, small = false }) {
+  return (
+    <div className="hud-metric">
+      <div className="hud-metric__label">{label}</div>
+      <div className={`hud-metric__value ${small ? 'hud-metric__value--small' : ''}`}>{value}</div>
     </div>
   );
 }
