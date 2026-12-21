@@ -1,17 +1,151 @@
-// [MEMBER 2] Multi-Sensory Alerts (Vibration + Offline Voice Synthesis)
+﻿/**
+ * [MEMBER 2] Ranger Alerting (Haptics + Offline Voice)
+ *
+ * Zero-visibility / high-noise field alerts.
+ * - Vibration: navigator.vibrate() patterns (when supported)
+ * - Voice: window.speechSynthesis (offline-capable voices when available)
+ */
 
-export function triggerAlert(dangerLevel, message) {
-  if (typeof navigator !== 'undefined' && navigator.vibrate) {
-    if (dangerLevel === 'TRAP') {
-      navigator.vibrate([800, 200, 800, 200, 1200]);
-    } else if (dangerLevel === 'WARNING') {
-      navigator.vibrate([300, 150, 300]);
+function canVibrate() {
+  return typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function';
+}
+
+function canSpeak() {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.speechSynthesis !== 'undefined' &&
+    typeof window.SpeechSynthesisUtterance !== 'undefined'
+  );
+}
+
+function normalizeBearing(bearing) {
+  const b = Number(bearing);
+  if (!Number.isFinite(b)) return 0;
+  return ((Math.round(b) % 360) + 360) % 360;
+}
+
+function normalizeDistanceMeters(distanceMeters) {
+  const d = Number(distanceMeters);
+  if (!Number.isFinite(d) || d < 0) return 0;
+  return Math.round(d);
+}
+
+function formatDistance(distanceMeters) {
+  const d = normalizeDistanceMeters(distanceMeters);
+  if (d >= 1000) {
+    const km = d / 1000;
+    return `${km % 1 === 0 ? km.toFixed(0) : km.toFixed(1)} kilometers`;
+  }
+  return `${d} meters`;
+}
+
+function buildMessage(alertLevel, nextBearing, distanceMeters) {
+  const bearing = normalizeBearing(nextBearing);
+  const distanceText = formatDistance(distanceMeters);
+
+  if (alertLevel === 'TRAP') {
+    return `Danger. Steep ravine trap ahead. Turn to bearing ${bearing} degrees, ${distanceText} to safe exit.`;
+  }
+
+  if (alertLevel === 'WARNING') {
+    return `Warning. Fire or embers nearby. Proceed to bearing ${bearing} degrees, ${distanceText} to safer ground.`;
+  }
+
+  return `Route clear. Continue to bearing ${bearing} degrees, ${distanceText} to safe exit.`;
+}
+
+function vibrationPatternForLevel(alertLevel) {
+  if (alertLevel === 'TRAP') {
+    // Urgent pulse
+    return [800, 200, 800, 200, 1200];
+  }
+  if (alertLevel === 'WARNING') {
+    return [300, 150, 300];
+  }
+  // SAFE: short confirmation pulse (non-intrusive)
+  return [120];
+}
+
+function speak(text, { rate = 1, pitch = 1, volume = 1 } = {}) {
+  if (!canSpeak()) return { spoken: false, reason: 'speech_synthesis_unavailable' };
+
+  const synth = window.speechSynthesis;
+  // Cancel overlapping utterances first.
+  try {
+    synth.cancel();
+  } catch {
+    // Ignore; some browsers may throw if not ready.
+  }
+
+  const utterance = new window.SpeechSynthesisUtterance(text);
+  utterance.rate = rate;
+  utterance.pitch = pitch;
+  utterance.volume = volume;
+  utterance.lang = 'en-IN';
+
+  // Prefer a local/offline voice when available (best-effort).
+  try {
+    const voices = synth.getVoices?.() ?? [];
+    const preferred =
+      voices.find((v) => /en[-_]?IN/i.test(v.lang) && v.localService) ||
+      voices.find((v) => /^en/i.test(v.lang) && v.localService) ||
+      voices.find((v) => /en[-_]?IN/i.test(v.lang)) ||
+      voices.find((v) => /^en/i.test(v.lang));
+    if (preferred) utterance.voice = preferred;
+  } catch {
+    // Ignore voice selection errors; browser default is fine.
+  }
+
+  synth.speak(utterance);
+  return { spoken: true };
+}
+
+/**
+ * Trigger haptic + voice guidance for a ranger.
+ *
+ * @param {'SAFE'|'WARNING'|'TRAP'} alertLevel
+ * @param {number} nextBearing
+ * @param {number} distanceMeters
+ * @param {{ speak?: boolean, vibrate?: boolean }} [options]
+ * @returns {{ alertLevel: string, message: string, vibrated: boolean, spoken: boolean }}
+ */
+export function triggerRangerAlert(alertLevel, nextBearing, distanceMeters, options = {}) {
+  const level = alertLevel === 'TRAP' || alertLevel === 'WARNING' ? alertLevel : 'SAFE';
+  const message = buildMessage(level, nextBearing, distanceMeters);
+
+  const shouldVibrate = options.vibrate !== false;
+  const shouldSpeak = options.speak !== false;
+
+  let vibrated = false;
+  if (shouldVibrate && canVibrate()) {
+    try {
+      vibrated = Boolean(navigator.vibrate(vibrationPatternForLevel(level)));
+    } catch {
+      vibrated = false;
     }
   }
 
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window && message) {
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(message);
-    window.speechSynthesis.speak(utterance);
+  let spoken = false;
+  if (shouldSpeak) {
+    const res = speak(message, {
+      rate: level === 'TRAP' ? 1.05 : 1.0,
+      pitch: 1.0,
+      volume: 1.0,
+    });
+    spoken = Boolean(res?.spoken);
   }
+
+  return {
+    alertLevel: level,
+    message,
+    vibrated,
+    spoken,
+  };
 }
+
+export const _alertsInternals = {
+  buildMessage,
+  vibrationPatternForLevel,
+  normalizeBearing,
+  normalizeDistanceMeters,
+};
