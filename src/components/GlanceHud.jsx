@@ -1,4 +1,4 @@
-﻿import React, { useMemo, useState } from 'react';
+﻿import React, { useEffect, useMemo, useState } from 'react';
 
 /**
  * [MEMBER 3] High-Contrast Fog/Smoke Glance HUD
