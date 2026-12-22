@@ -44,6 +44,17 @@ function paletteForLevel(level) {
       sub: 'MOVE WITH CAUTION',
     };
   }
+  if (level !== 'SAFE') {
+    return {
+      bg: '#334155',
+      bg2: '#1e293b',
+      text: '#f8fafc',
+      accent: '#cbd5e1',
+      panel: 'rgba(0,0,0,0.22)',
+      label: 'ROUTE UNVERIFIED',
+      sub: 'CONFIRM ESCAPE ROUTE',
+    };
+  }
   return {
     bg: '#065f46',
     bg2: '#064e3b',
@@ -67,7 +78,7 @@ function formatDistance(distanceMeters) {
 export default function GlanceHud({
   nextBearing = 0,
   distanceMeters = 0,
-  alertLevel = 'SAFE',
+  alertLevel = 'UNKNOWN',
   targetType = 'safe_exit',
   squad = null,
   squads = [],
@@ -94,7 +105,12 @@ export default function GlanceHud({
   const distanceText = formatDistance(distanceMeters);
   const palette = paletteForLevel(alertLevel);
 
-  const targetLabel = targetType === 'water' ? 'WATER STREAM' : targetType === 'safe_exit' ? 'ROAD EXIT' : 'SAFE ZONE';
+  const targetLabel =
+    targetType === 'water'
+      ? 'WATER STREAM (UNVERIFIED REFUGE)'
+      : targetType === 'safe_exit'
+        ? 'ROAD EXIT'
+        : 'NO VERIFIED TARGET';
   const mainLine = `${bearing}° ${cardinal} • ${distanceText} TO ${targetLabel}`;
 
   useEffect(() => {

@@ -446,9 +446,10 @@ function nearestSupply(grid, position, tankers) {
 }
 
 function escapeStatusFor(level) {
-  if (level === 'TRAP') return 'CHECK';
+  if (level === 'SAFE') return 'CLEAR';
   if (level === 'WARNING') return 'CAUTION';
-  return 'CLEAR';
+  if (level === 'TRAP') return 'CHECK';
+  return 'UNVERIFIED';
 }
 
 function assignmentFromCandidate({ squad, candidate, grid, origin, tankers, index, routeOptions = {} }) {
@@ -617,9 +618,11 @@ export function runAiOptimizer(grid, fireHeatmap, availableSquads, waterTankers,
   const hazardArrivalGrid = options.hazardArrivalGrid || null;
   const routeOptions = {
     hazardArrivalGrid,
-    walkingSpeedMPerMin: options.walkingSpeedMPerMin ?? 400,
     safetyMarginMin: options.safetyMarginMin ?? 10,
   };
+  if (Number.isFinite(Number(options.walkingSpeedMPerMin)) && Number(options.walkingSpeedMPerMin) > 0) {
+    routeOptions.walkingSpeedMPerMin = Number(options.walkingSpeedMPerMin);
+  }
   const candidates = buildFirelineCandidates(grid, fireHeatmap, origin, uncertaintyGrid);
   const context = { grid, heatmap: fireHeatmap, candidates, tankerPool, tankerCount, squads, origin };
   const rng = mulberry32(options.seed ?? 0xa11ce);

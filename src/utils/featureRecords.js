@@ -21,7 +21,7 @@ export function gridToFeatureRecords(grid, weather = {}, options = {}) {
     for (let x = 0; x < row.length; x += 1) {
       const cell = row[x];
       if (!cell || cell.fuel === 'water') continue;
-      const { lat, lon } = gridToLatLon(x, y);
+      const [lat, lon] = gridToLatLon(x, y);
       records.push({
         cell_id: `${x}:${y}`,
         latitude: lat,

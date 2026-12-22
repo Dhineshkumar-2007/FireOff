@@ -86,7 +86,16 @@ function bearingLabel(deg) {
 function alertText(level) {
   if (level === 'TRAP') return 'CANYON TRAP';
   if (level === 'WARNING') return 'EMBER WARNING';
-  return 'SAFE CORRIDOR';
+  if (level === 'SAFE') return 'SAFE CORRIDOR';
+  return 'ROUTE UNVERIFIED';
+}
+
+function smsRejectionMessage(parsed) {
+  const reason =
+    parsed?.reason === 'OUT_OF_SECTOR'
+      ? 'outside the 4 km Ooty sector'
+      : 'invalid coordinates';
+  return `FSI SMS rejected — ${reason} (no fallback fix applied)`;
 }
 
 function kpiTone(value) {
@@ -238,7 +247,6 @@ export default function App() {
     () =>
       findSafeRoute(grid, rangerPos, {
         hazardArrivalGrid,
-        walkingSpeedMPerMin: 400,
         safetyMarginMin: 10,
       }),
     [grid, rangerPos, hazardArrivalGrid],
@@ -326,23 +334,34 @@ export default function App() {
 
   const activeRoute = useMemo(() => {
     if (mode === 'field' && activeSquad) {
+      const fieldLevel =
+        activeSquadRisk?.level ??
+        activeSquad.escapeAlertLevel ??
+        'UNKNOWN';
       return {
         path: activeSquad.escapeRoute || [[activeSquad.position.x, activeSquad.position.y]],
         nextBearing: activeSquadRisk?.bearing ?? activeSquad.nextBearing,
         distanceMeters: activeSquadRisk?.escapeDistanceMeters ?? activeSquad.escapeDistanceMeters,
-        alertLevel: activeSquadRisk?.level ?? activeSquad.escapeAlertLevel,
-        targetType: activeSquad.escapeTargetType,
-        estimatedEvacuationTimeMinutes: activeSquadRisk?.escapeDistanceMeters != null
-          ? (activeSquadRisk.escapeDistanceMeters / 400) : null,
-        estimatedFireArrivalMinutes: null,
-        safetyStatus: activeSquadRisk?.level === 'TRAP' ? 'UNSAFE' : 'UNKNOWN',
-        safetyMarginMinutes: null,
+        alertLevel: fieldLevel,
+        targetType: activeSquadRisk?.targetType ?? activeSquad.escapeTargetType ?? 'none',
+        estimatedEvacuationTimeMinutes:
+          activeSquadRisk?.estimatedEvacuationTimeMinutes ??
+          activeSquad.estimatedEvacuationTimeMinutes ??
+          null,
+        estimatedFireArrivalMinutes:
+          activeSquadRisk?.estimatedFireArrivalMinutes ??
+          activeSquad.estimatedFireArrivalMinutes ??
+          null,
+        safetyStatus:
+          activeSquadRisk?.safetyStatus ?? activeSquad.safetyStatus ?? 'UNKNOWN',
+        safetyMarginMinutes:
+          activeSquadRisk?.safetyMarginMinutes ?? activeSquad.safetyMarginMinutes ?? null,
       };
     }
     return routeResult;
   }, [mode, activeSquad, activeSquadRisk, routeResult]);
 
-  const activeAlertLevel = activeRoute.alertLevel || 'SAFE';
+  const activeAlertLevel = activeRoute.alertLevel || 'UNKNOWN';
   const lcesBreach = Boolean(
     mode === 'field' && (activeSquadRisk?.breach || activeSquad?.lcesBreach),
   );
@@ -395,7 +414,8 @@ export default function App() {
 
   const rangerCell = cellAt(grid, rangerPos.x, rangerPos.y);
   const fireOriginCell = cellAt(baseGrid, fireOrigin.x, fireOrigin.y);
-  const parsedCell = lastSmsResult ? cellAt(baseGrid, lastSmsResult.x, lastSmsResult.y) : null;
+  const parsedCell =
+    lastSmsResult?.isValid ? cellAt(baseGrid, lastSmsResult.x, lastSmsResult.y) : null;
   const simKey = `${minutes}-${windSpeed}-${windDeg}-${fireOrigin.x}-${fireOrigin.y}-${optimizerRunId}-${modelVersion}-${fogMode ? 'fog' : 'clear'}`;
 
   const showToast = useCallback((message, tone = 'info') => {
@@ -532,17 +552,24 @@ export default function App() {
   const handleParseSms = useCallback(() => {
     const parsed = parseFsiSms(smsText);
     setLastSmsResult(parsed);
+    if (!parsed.isValid) {
+      setPendingSmsOrigin(null);
+      showToast(smsRejectionMessage(parsed), 'warn');
+      return;
+    }
     setPendingSmsOrigin({ x: parsed.x, y: parsed.y });
-    showToast(
-      parsed.isValid
-        ? `FSI fix mapped to (${parsed.x}, ${parsed.y}) — ready to load`
-        : `FSI coordinates outside sector — safe fallback (${parsed.x}, ${parsed.y})`,
-      parsed.isValid ? 'info' : 'warn',
-    );
+    showToast(`FSI fix mapped to (${parsed.x}, ${parsed.y}) — ready to load`, 'info');
   }, [smsText, showToast]);
 
   const loadSmsIntoMap = useCallback(() => {
-    const target = pendingSmsOrigin || (lastSmsResult ? { x: lastSmsResult.x, y: lastSmsResult.y } : null);
+    if (lastSmsResult && !lastSmsResult.isValid) {
+      setPendingSmsOrigin(null);
+      showToast(smsRejectionMessage(lastSmsResult), 'warn');
+      return;
+    }
+    const target =
+      pendingSmsOrigin ||
+      (lastSmsResult?.isValid ? { x: lastSmsResult.x, y: lastSmsResult.y } : null);
     if (!target) {
       handleParseSms();
       showToast('Parse the SMS first, then load it into the map.', 'warn');
@@ -560,14 +587,15 @@ export default function App() {
   const handleTriggerSms = useCallback(() => {
     const parsed = parseFsiSms(smsText);
     setLastSmsResult(parsed);
-    setPendingSmsOrigin({ x: parsed.x, y: parsed.y });
     setPacket(null);
 
     if (!parsed.isValid) {
-      showToast(`FSI coordinates invalid/outside sector — fallback (${parsed.x}, ${parsed.y})`, 'warn');
+      setPendingSmsOrigin(null);
+      showToast(smsRejectionMessage(parsed), 'warn');
       return;
     }
 
+    setPendingSmsOrigin({ x: parsed.x, y: parsed.y });
     setFireOrigin({ x: parsed.x, y: parsed.y });
     setSquadPositions({});
     setOptimizerRunId((n) => n + 1);
@@ -601,12 +629,13 @@ export default function App() {
     setSmsText(sample.text);
     const parsed = parseFsiSms(sample.text);
     setLastSmsResult(parsed);
-    setPendingSmsOrigin({ x: parsed.x, y: parsed.y });
     setPacket(null);
     if (!parsed.isValid) {
-      showToast(`Sample FSI fix outside sector — safe fallback (${parsed.x}, ${parsed.y})`, 'warn');
+      setPendingSmsOrigin(null);
+      showToast(smsRejectionMessage(parsed), 'warn');
       return;
     }
+    setPendingSmsOrigin({ x: parsed.x, y: parsed.y });
     setFireOrigin({ x: parsed.x, y: parsed.y });
     setSquadPositions({});
     setOptimizerRunId((n) => n + 1);
@@ -714,7 +743,7 @@ export default function App() {
           team_id: squad.squadId,
           task_id: squad.sector,
           cost: squad.escapeDistanceMeters,
-          route_status: squad.escapeStatus,
+          route_status: squad.safetyStatus || 'UNKNOWN',
         })),
         unassigned_tasks: [],
         utilization: 1,
@@ -757,8 +786,8 @@ export default function App() {
       },
       teams: plan.squads.map((squad) => ({
         id: squad.squadId,
-        latitude: gridToLatLon(squad.position.x, squad.position.y).lat,
-        longitude: gridToLatLon(squad.position.x, squad.position.y).lon,
+        latitude: gridToLatLon(squad.position.x, squad.position.y, GRID_SIZE)[0],
+        longitude: gridToLatLon(squad.position.x, squad.position.y, GRID_SIZE)[1],
         capacity: 4,
         speed_kmh: 12,
         available: true,
@@ -1105,10 +1134,23 @@ export default function App() {
                     <InfoCard
                       label="Raw Lat / Lon"
                       value={`${lastSmsResult.rawLat ?? '--'} / ${lastSmsResult.rawLon ?? '--'}`}
-                      detail={lastSmsResult.isValid ? 'Inside Doddabetta-04 bounding box' : 'Outside sector — safe fallback applied'}
+                      detail={
+                        lastSmsResult.isValid
+                          ? 'Inside Doddabetta-04 bounding box'
+                          : `Rejected — ${lastSmsResult.reason === 'OUT_OF_SECTOR' ? 'outside the 4 km sector' : 'invalid format'}`
+                      }
                       tone={lastSmsResult.isValid ? 'ok' : 'warn'}
                     />
-                    <InfoCard label="Grid X / Y" value={`${lastSmsResult.x} / ${lastSmsResult.y}`} detail="100m cell indices" tone="ok" />
+                    <InfoCard
+                      label="Grid X / Y"
+                      value={
+                        lastSmsResult.isValid
+                          ? `${lastSmsResult.x} / ${lastSmsResult.y}`
+                          : '-- / --'
+                      }
+                      detail={lastSmsResult.isValid ? '100m cell indices' : 'No fallback cell applied'}
+                      tone={lastSmsResult.isValid ? 'ok' : 'warn'}
+                    />
                     <InfoCard
                       label="Elevation"
                       value={parsedCell ? `${parsedCell.elevation}m` : '--'}
@@ -1180,7 +1222,7 @@ export default function App() {
                 <KpiCard label="Active Burning Area" value={telemetry.burningHectares} unit="ha" detail="Cells with fireRisk > 0.6 (1 cell = 1 ha)" tone={kpiTone(telemetry.burningHectares)} />
                 <KpiCard label="Ember Spot Zones" value={telemetry.emberZones} unit="cells" detail="Downwind spotting risk > 0.3" tone={kpiTone(telemetry.emberZones)} />
                 <KpiCard label="Canyon Traps Flagged" value={telemetry.trapCells} unit="cells" detail="Unburned chimney entrapment cells" tone={kpiTone(telemetry.trapCells)} />
-                <KpiCard label="Escape Route Distance" value={telemetry.routeDistanceMeters} unit="m" detail={`Lead route to ${telemetry.targetType === 'water' ? 'water refuge' : 'road exit'}`} tone="ok" />
+                <KpiCard label="Escape Route Distance" value={telemetry.routeDistanceMeters} unit="m" detail={`Lead route to ${telemetry.targetType === 'water' ? 'water refuge (unverified fallback)' : telemetry.targetType === 'safe_exit' ? 'road exit' : 'no reachable target'}`} tone="ok" />
                 <KpiCard label="Target Safe Zone" value={telemetry.targetType === 'water' ? 'Water Stream' : telemetry.targetType === 'safe_exit' ? 'Road Exit' : 'None'} detail="Nearest reachable safe target" tone={telemetry.targetType === 'none' ? 'warn' : 'ok'} />
                 <KpiCard label="Offline Cache Verification" value={isOnline ? 'READY' : 'VERIFIED'} detail="Service worker + precached app shell" tone="ok" />
                 <KpiCard label="Containment Coverage" value={telemetry.containmentPercent} unit="%" detail="Predicted 60-min fireline covered by squads" tone="ok" />

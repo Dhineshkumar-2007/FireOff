@@ -65,6 +65,25 @@ def test_unsafe_unknown_and_insufficient_capacity_never_assigned():
     assert len(response.unassigned_tasks) == 3
 
 
+def test_safe_route_requires_hazard_arrival_before_assignment():
+    teams = [Team(id="alpha", latitude=11.41, longitude=76.695, capacity=4, speed_kmh=15)]
+    tasks = [
+        Task(
+            id="unverified-safe",
+            latitude=11.412,
+            longitude=76.696,
+            priority=9,
+            required_capacity=1,
+            route_status="SAFE",
+            # No hazard_arrival_min: route safety cannot be verified.
+        )
+    ]
+    response = optimize_resources(OptimizationRequest(teams=teams, tasks=tasks))
+    assert response.optimization_status == "NO_FEASIBLE_SOLUTION"
+    assert response.allocations == []
+    assert response.unassigned_tasks == ["unverified-safe"]
+
+
 def test_no_available_teams_is_no_feasible_solution():
     response = optimize_resources(
         OptimizationRequest(

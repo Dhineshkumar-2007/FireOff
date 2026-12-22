@@ -270,8 +270,11 @@ export default function CommandPanel({
               <TriangleAlert size={14} color="#fcd34d" aria-hidden="true" />
             )}
             <span>
-              Lat {smsResult.rawLat ?? '--'} / Lon {smsResult.rawLon ?? '--'} → Grid ({smsResult.x}, {smsResult.y})
-              {smsResult.isValid ? ' • inside Doddabetta-04' : ' • fallback cell applied'}
+              {smsResult.isValid ? (
+                <>Lat {smsResult.rawLat} / Lon {smsResult.rawLon} → Grid ({smsResult.x}, {smsResult.y}) • inside Doddabetta-04</>
+              ) : (
+                <>Lat {smsResult.rawLat ?? '--'} / Lon {smsResult.rawLon ?? '--'} → rejected ({smsResult.reason === 'OUT_OF_SECTOR' ? 'outside sector' : 'invalid format'}) • no fallback cell</>
+              )}
             </span>
           </div>
         ) : (

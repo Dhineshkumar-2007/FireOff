@@ -24,7 +24,7 @@ function formatDistance(meters) {
   return `${d} m`;
 }
 
-function paletteFor(danger, warning) {
+function paletteFor(danger, warning, unverified = false) {
   if (danger) {
     return {
       bg: '#b91c1c',
@@ -34,6 +34,17 @@ function paletteFor(danger, warning) {
       border: 'rgba(254,202,202,0.65)',
       label: 'LCES CANYON TRAP — EVACUATE NOW',
       sub: 'RED ALERT • VIBRATION + VOICE ARMED',
+    };
+  }
+  if (unverified) {
+    return {
+      bg: '#334155',
+      bg2: '#0f172a',
+      text: '#f8fafc',
+      accent: '#cbd5e1',
+      border: 'rgba(203,213,225,0.55)',
+      label: 'ROUTE UNVERIFIED — CONFIRM ESCAPE ROUTE',
+      sub: 'NO VERIFIED SAFE ROUTE • DO NOT ASSUME CORRIDOR IS CLEAR',
     };
   }
   if (warning) {
@@ -82,19 +93,20 @@ export default function FieldSquadHud({
 }) {
   const bearing = normalizeBearing(nextBearing);
   const cardinal = bearingToCardinal(bearing);
-  const level = risk?.level || 'SAFE';
+  const level = risk?.level || squad?.escapeAlertLevel || 'UNKNOWN';
+  const unverified = level === 'UNKNOWN';
   const danger = level === 'TRAP' || lcesBreach;
-  const warning = level === 'WARNING';
-  const palette = paletteFor(danger, warning);
+  const warning = level === 'WARNING' || unverified;
+  const palette = paletteFor(danger, warning, unverified && !danger);
   const lastAlertAtRef = useRef(0);
   const ALERT_COOLDOWN_MS = 8000;
 
   const targetLabel =
     targetType === 'water'
-      ? 'WATER STREAM REFUGE'
+      ? 'WATER STREAM REFUGE (UNVERIFIED)'
       : targetType === 'safe_exit'
         ? 'ROAD EXIT'
-        : 'SAFE ZONE';
+        : 'NO VERIFIED TARGET';
 
   // Active LCES canyon trap / buffer breach: red screen + vibration + offline voice.
   useEffect(() => {
@@ -117,7 +129,9 @@ export default function FieldSquadHud({
     <section
       className={`view-enter field-hud ${danger ? 'field-hud--danger' : warning ? 'field-hud--warning' : 'field-hud--safe'}`}
       aria-label="Field Squad Edge HUD"
-      data-alert={danger ? 'TRAP' : warning ? 'WARNING' : 'SAFE'}
+      data-alert={
+        danger ? 'TRAP' : unverified ? 'UNKNOWN' : warning ? 'WARNING' : 'SAFE'
+      }
       style={{
         background: `linear-gradient(180deg, ${palette.bg} 0%, ${palette.bg2} 100%)`,
         color: palette.text,
@@ -205,7 +219,9 @@ export default function FieldSquadHud({
       )}
 
       {risk && (
-        <div className={`field-hud__risk field-hud__risk--${String(risk.level || 'safe').toLowerCase()}`}>
+        <div
+          className={`field-hud__risk field-hud__risk--${String(risk.level || 'unknown').toLowerCase()}`}
+        >
           <div>
             <span>15-MIN SAFETY AGENT</span>
             <strong>{Math.round((risk.risk || 0) * 100)}% entrapment risk</strong>

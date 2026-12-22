@@ -181,7 +181,6 @@ export function runClosedLoopTick({
       uncertaintyGrid: calibratedPredicted.heatmap.uncertainty,
       availableSquads,
       generatedAt: generatedIso,
-      walkingSpeedMPerMin: 400,
       safetyMarginMin: 10,
     },
   );
@@ -208,7 +207,7 @@ export function runClosedLoopTick({
       safetyEscapeRoute: risk.escapeRoute?.length ? risk.escapeRoute : squad.escapeRoute,
       nextBearing: risk.bearing,
       escapeDistanceMeters: risk.escapeDistanceMeters,
-      escapeAlertLevel: risk.level === 'TRAP' ? 'TRAP' : squad.escapeAlertLevel,
+      escapeAlertLevel: risk.level,
       estimatedFireArrivalMinutes:
         risk.estimatedFireArrivalMinutes ?? squad.estimatedFireArrivalMinutes ?? null,
       estimatedEvacuationTimeMinutes:

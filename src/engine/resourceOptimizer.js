@@ -221,9 +221,10 @@ function nearestSupply(grid, position, tankers) {
 }
 
 function escapeStatusFor(level) {
-  if (level === 'TRAP') return 'CHECK';
+  if (level === 'SAFE') return 'CLEAR';
   if (level === 'WARNING') return 'CAUTION';
-  return 'CLEAR';
+  if (level === 'TRAP') return 'CHECK';
+  return 'UNVERIFIED';
 }
 
 function localHazard(grid, position) {

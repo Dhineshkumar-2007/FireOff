@@ -70,9 +70,14 @@ export function buildSquadMission(plan, squad, agents, index = 0) {
   const risk = (agents?.squadRisks || []).find((item) => item.squadId === squad.squadId) || null;
   const containment = compactPoints(squad.containmentCells || [], 32);
   const escape = compactPoints(squad.escapeRoute || squad.safeEscapeRoute || [], 48);
-  const level = risk?.level || squad.escapeAlertLevel || 'SAFE';
+  const safetyStatus =
+    risk?.safetyStatus || squad.safetyStatus || 'UNKNOWN';
+  const rawLevel = risk?.level || squad.escapeAlertLevel || 'UNKNOWN';
+  // Never label an unverified route SAFE in the offline packet.
+  const level = rawLevel === 'SAFE' && safetyStatus !== 'SAFE' ? 'WARNING' : rawLevel;
   const lcesAlert = Boolean(
     level === 'TRAP' ||
+      safetyStatus === 'UNSAFE' ||
       risk?.breach ||
       squad.lcesBreach ||
       squad.escapeAlertLevel === 'TRAP',
@@ -81,6 +86,7 @@ export function buildSquadMission(plan, squad, agents, index = 0) {
   const nearestWater = squad.nearestWaterCell
     ? toTuple(squad.nearestWaterCell)
     : null;
+  const routeVerified = safetyStatus === 'SAFE' && level === 'SAFE';
 
   return {
     id: squad.squadId || `squad-${index + 1}`,
@@ -97,13 +103,26 @@ export function buildSquadMission(plan, squad, agents, index = 0) {
     escapeBearingDeg: Math.round(Number(risk?.bearing ?? squad.nextBearing ?? 0)),
     escapeDistanceMeters: Math.round(Number(risk?.escapeDistanceMeters ?? squad.escapeDistanceMeters) || 0),
     escapeTargetType: risk?.targetType || squad.escapeTargetType || 'none',
-    safetyStatus: level,
+    safetyStatus,
+    routeVerified,
     lcesAlert,
-    lcesReason: risk?.reason || (lcesAlert ? 'LCES buffer breached' : 'LCES buffer clear'),
-    advice: risk?.advice || 'Hold sector, monitor neural fire front',
+    lcesReason:
+      risk?.reason ||
+      (lcesAlert
+        ? 'LCES buffer breached'
+        : routeVerified
+          ? 'Route verified safe'
+          : 'Escape route not verified safe'),
+    advice:
+      risk?.advice ||
+      (routeVerified
+        ? 'Hold sector, monitor neural fire front'
+        : 'Escape route not verified safe — confirm with command before moving'),
     etaMinutes: risk?.estimatedEvacuationTimeMinutes != null
       ? round(risk.estimatedEvacuationTimeMinutes, 1)
-      : null,
+      : squad.estimatedEvacuationTimeMinutes != null
+        ? round(squad.estimatedEvacuationTimeMinutes, 1)
+        : null,
     fireArrivalMinutes: risk?.estimatedFireArrivalMinutes != null
       ? round(risk.estimatedFireArrivalMinutes, 1)
       : null,

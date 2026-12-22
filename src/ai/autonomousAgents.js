@@ -304,16 +304,29 @@ function runSquadSafetyAgents({ grid, heatmap, squads = [], minutesAhead = 15, h
 
     const route = findSafeRoute(grid, position, {
       hazardArrivalGrid,
-      walkingSpeedMPerMin: 400,
       safetyMarginMin: 10,
     });
-    const breach = risk >= 0.42 || route.alertLevel === 'TRAP';
-    const level = risk >= 0.62 || route.alertLevel === 'TRAP' ? 'TRAP' : breach ? 'WARNING' : 'SAFE';
+    const routeVerifiedSafe =
+      route.safetyStatus === 'SAFE' &&
+      route.targetType === 'safe_exit' &&
+      route.alertLevel === 'SAFE';
+    const routeUnsafe =
+      route.safetyStatus === 'UNSAFE' ||
+      route.alertLevel === 'TRAP' ||
+      route.targetType === 'none';
+    const breach = risk >= 0.42 || !routeVerifiedSafe;
+    const level =
+      risk >= 0.62 || routeUnsafe || route.alertLevel === 'TRAP'
+        ? 'TRAP'
+        : risk >= 0.42 || !routeVerifiedSafe || route.safetyStatus !== 'SAFE'
+          ? 'WARNING'
+          : 'SAFE';
     const reasons = [];
     if (threat.maxBurn > 0.45) reasons.push('neural fire front within 200m');
     if (threat.maxEmber > 0.35) reasons.push('downwind ember jump zone');
     if (threat.trapNearby > 0) reasons.push('chimney trap inside 2-cell buffer');
     if (threat.steepUpslope > 0) reasons.push('steep upslope head-fire corridor');
+    if (!routeVerifiedSafe) reasons.push(`escape route not verified safe (${route.safetyStatus})`);
     if (!reasons.length) reasons.push('LCES buffer clear');
 
     return {

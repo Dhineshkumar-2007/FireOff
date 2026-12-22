@@ -62,10 +62,10 @@ assert(parsed.rawLon === 76.695, 'rawLon parsed');
 const oob = parseFsiSms('FSI Fire Alert: Lat 11.5000, Lon 76.9000, Outside');
 console.log('Out-of-bounds parsed:', oob);
 assert(oob.isValid === false, 'out-of-bounds should be invalid');
-assert(oob.x === 20 && oob.y === 28, 'out-of-bounds fallback should be (20,28)');
+assert(oob.x === null && oob.y === null, 'out-of-bounds must not return a fallback cell');
 
 const malformed = parseFsiSms('FSI Fire Alert: no coords here');
-assert(malformed.isValid === false && malformed.x === 20 && malformed.y === 28, 'malformed SMS should fallback');
+assert(malformed.isValid === false && malformed.x === null && malformed.y === null, 'malformed SMS must be rejected without fallback cell');
 console.log('SMS parser checks: OK\n');
 
 // --- Routing scenario ---
@@ -148,15 +148,13 @@ assert(_alertsInternals.normalizeBearing(-30) === 330, 'bearing normalization');
 assert(_alertsInternals.buildMessage('TRAP', 135, 200).includes('Danger'), 'trap message content');
 
 // === Time-aware safety checks ===
+// Put a modeled fire arrival on every cell of the chosen route so the check
+// is independent of which path A* selects.
 const hazardGrid = Array.from({ length: 40 }, () => Array(40).fill(null));
-// Fire arrives at (4,37) in 20 minutes
-hazardGrid[37][4] = 20;
-hazardGrid[36][4] = 25;
-hazardGrid[35][4] = 30;
+for (const [x, y] of route.path) hazardGrid[y][x] = 100;
 
 const routeWithHazard = findSafeRoute(simGrid, rangerPos, {
   hazardArrivalGrid: hazardGrid,
-  walkingSpeedMPerMin: 400,
   safetyMarginMin: 10,
 });
 console.log('\n=== Time-Aware Safety Assessment ===');
@@ -165,11 +163,15 @@ console.log(`estimatedEvacuationTimeMinutes: ${routeWithHazard.estimatedEvacuati
 console.log(`estimatedFireArrivalMinutes: ${routeWithHazard.estimatedFireArrivalMinutes}`);
 console.log(`safetyMarginMinutes: ${routeWithHazard.safetyMarginMinutes}`);
 
-// With 2300m distance at 400m/min = 5.75 min evacuation, fire arrives at 20 min
-// margin = 20 - 5.75 = 14.25 min > 10 min safety margin -> SAFE
+// Route is walked at ~60 m/min on flat terrain (slower on slopes). With fire
+// arrival at 100 min on every route cell, margin exceeds the 10 min requirement.
 assert(routeWithHazard.safetyStatus === 'SAFE', 'route should be SAFE with sufficient margin');
 assert(routeWithHazard.estimatedEvacuationTimeMinutes !== null, 'evacuation time should be computed');
 assert(routeWithHazard.safetyMarginMinutes !== null, 'safety margin should be computed');
+assert(
+  routeWithHazard.estimatedEvacuationTimeMinutes >= routeWithHazard.distanceMeters / 100,
+  'evacuation time should follow slow foot pace, not 400 m/min',
+);
 
 // Route safety assessment standalone
 const assessment = assessRouteSafety(routeWithHazard, {
@@ -185,10 +187,9 @@ assert(routeNoHazard.estimatedFireArrivalMinutes === null, 'no fire arrival with
 
 // UNSAFE when fire arrives before evacuation
 const hazardGridUnsafe = Array.from({ length: 40 }, () => Array(40).fill(null));
-hazardGridUnsafe[37][4] = 2; // fire arrives in 2 min, too fast
+for (const [x, y] of route.path) hazardGridUnsafe[y][x] = 2;
 const routeUnsafe = findSafeRoute(simGrid, rangerPos, {
   hazardArrivalGrid: hazardGridUnsafe,
-  walkingSpeedMPerMin: 400,
   safetyMarginMin: 10,
 });
 assert(routeUnsafe.safetyStatus === 'UNSAFE', 'route should be UNSAFE when fire arrives too soon');

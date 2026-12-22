@@ -32,7 +32,12 @@ def _coordinates(item: Any) -> tuple[float | None, float | None]:
     if lat is not None and lon is not None:
         return lat, lon
     if item.cell_x is not None and item.cell_y is not None:
-        return 11.43 - item.cell_y / 1000.0, 76.675 + item.cell_x / 1000.0
+        lat_span = 11.43 - 11.39
+        lon_span = 76.715 - 76.675
+        return (
+            11.43 - (item.cell_y + 0.5) * (lat_span / 40.0),
+            76.675 + (item.cell_x + 0.5) * (lon_span / 40.0),
+        )
     return None, None
 
 
@@ -42,8 +47,8 @@ def _route_is_safe(task_route: str, hazard_arrival_min: float | None, margin: fl
     if task_route == "UNKNOWN":
         return False, "route_safety_unknown"
     if hazard_arrival_min is None:
-        # A route may be WARNING, but without arrival-time data safety is UNKNOWN.
-        return task_route == "SAFE", "hazard_arrival_time_missing"
+        # Without fire-arrival timing even a SAFE-labelled route is unverified.
+        return False, "hazard_arrival_time_missing"
     if hazard_arrival_min - margin <= 0:
         return False, "insufficient_safety_margin"
     return True, "time_aware_check_ok"

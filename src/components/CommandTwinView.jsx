@@ -32,14 +32,24 @@ function bearingLabel(deg) {
 }
 
 function lcesTone(level) {
-  if (level === 'TRAP') return 'danger';
-  if (level === 'WARNING') return 'warn';
-  return 'ok';
+  if (level === 'TRAP' || level === 'UNSAFE') return 'danger';
+  if (level === 'SAFE') return 'ok';
+  return 'warn';
 }
 
 function AlertPill({ level }) {
-  const tone = level === 'TRAP' ? 'offline' : level === 'WARNING' ? 'warn' : 'online';
-  const text = level === 'TRAP' ? 'CANYON TRAP' : level === 'WARNING' ? 'EMBER WARNING' : 'SAFE CORRIDOR';
+  const tone =
+    level === 'TRAP' || level === 'UNSAFE' ? 'offline' : level === 'SAFE' ? 'online' : 'warn';
+  const text =
+    level === 'TRAP'
+      ? 'CANYON TRAP'
+      : level === 'UNSAFE'
+        ? 'ROUTE UNSAFE'
+        : level === 'WARNING'
+          ? 'EMBER WARNING'
+          : level === 'SAFE'
+            ? 'SAFE CORRIDOR'
+            : 'ROUTE UNVERIFIED';
   return (
     <span className={`status-pill connectivity-pill--${tone}`}>
       <span className="status-dot" />
@@ -127,7 +137,12 @@ export default function CommandTwinView({
     squads.find((squad) => squad.squadId === selectedSquadId) || squads[0] || null;
   const activeRisk =
     risks.find((risk) => risk.squadId === activeSquad?.squadId) || null;
-  const leadLevel = activeRisk?.level || activeSquad?.escapeAlertLevel || mapProps?.safetyStatus || 'SAFE';
+  const rawLeadLevel =
+    activeRisk?.level || activeSquad?.escapeAlertLevel || mapProps?.safetyStatus || 'UNKNOWN';
+  const leadLevel =
+    rawLeadLevel === 'SAFE' && mapProps?.safetyStatus && mapProps.safetyStatus !== 'SAFE'
+      ? 'UNKNOWN'
+      : rawLeadLevel;
   const uncertainty = agents?.uncertainty || {};
   const stepA = tick?.stepA || {};
   const stepC = tick?.stepC || {};
@@ -194,10 +209,10 @@ export default function CommandTwinView({
                 Lead escape: <strong>{Math.round(routeResult?.nextBearing ?? 0)}° {bearingLabel(routeResult?.nextBearing ?? 0)}</strong> •{' '}
                 {routeResult?.distanceMeters ?? 0}m to{' '}
                 {routeResult?.targetType === 'water'
-                  ? 'water stream refuge'
+                  ? 'water stream refuge (unverified fallback)'
                   : routeResult?.targetType === 'safe_exit'
                     ? 'road exit'
-                    : 'safe zone'}
+                    : 'no verified target'}
               </span>
             </div>
             <div className="twin-substrip__item">
@@ -265,9 +280,9 @@ export default function CommandTwinView({
                   </button>
                   {lastSmsResult && (
                     <div className={`twin-parse ${lastSmsResult.isValid ? 'twin-parse--ok' : 'twin-parse--warn'}`}>
-                      {lastSmsResult.isValid ? 'OBSERVED FIX' : 'FALLBACK FIX'} • grid (
-                      {lastSmsResult.x}, {lastSmsResult.y}) • {lastSmsResult.rawLat ?? '--'},{' '}
-                      {lastSmsResult.rawLon ?? '--'}
+                      {lastSmsResult.isValid
+                        ? `OBSERVED FIX • grid (${lastSmsResult.x}, ${lastSmsResult.y}) • ${lastSmsResult.rawLat ?? '--'}, ${lastSmsResult.rawLon ?? '--'}`
+                        : `REJECTED — ${lastSmsResult.reason === 'OUT_OF_SECTOR' ? 'outside 4 km sector' : 'invalid coordinates'} • no fallback fix`}
                     </div>
                   )}
                 </div>
@@ -377,7 +392,14 @@ export default function CommandTwinView({
                     <tbody>
                       {squads.map((squad) => {
                         const risk = risks.find((item) => item.squadId === squad.squadId);
-                        const level = risk?.level || squad.escapeAlertLevel || 'SAFE';
+                        const rawLevel =
+                          risk?.level || squad.escapeAlertLevel || 'UNKNOWN';
+                        const level =
+                          rawLevel === 'SAFE' &&
+                          squad.safetyStatus &&
+                          squad.safetyStatus !== 'SAFE'
+                            ? 'UNKNOWN'
+                            : rawLevel;
                         const tone = lcesTone(level);
                         const active = squad.squadId === activeSquad?.squadId;
                         return (

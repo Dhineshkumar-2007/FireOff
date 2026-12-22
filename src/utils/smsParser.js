@@ -1,21 +1,16 @@
 ﻿/**
- * [MEMBER 2] FSI SMS Parser
+ * FSI SMS Parser
  * Extracts fire coordinates from raw Forest Survey of India (FSI) SMS alerts
- * and maps them to the 40x40 Nilgiri grid (100m/cell, 4km x 4km sector).
+ * and maps them to the 40x40 Nilgiri grid (100m/cell, 4km x 4km sector)
+ * using the single canonical coordinate mapper in utils/geoMapper.js.
+ *
+ * Invalid or out-of-sector messages are rejected: no fallback cell is ever
+ * returned, so callers cannot accidentally load an unverified ignition.
  */
 
-export const OOTY_BBOX = {
-  minLat: 11.39,
-  maxLat: 11.43,
-  minLon: 76.675,
-  maxLon: 76.715,
-};
+import { OOTY_BBOX, latLonToGrid } from './geoMapper.js';
 
-export const DEFAULT_GRID_CELL = { x: 20, y: 28 };
-
-function clamp(value, min, max) {
-  return Math.max(min, Math.min(max, value));
-}
+export { OOTY_BBOX };
 
 function toNumber(value) {
   if (value == null) return NaN;
@@ -30,12 +25,8 @@ function toNumber(value) {
  *   "FSI Fire Alert: Lat 11.4102, Lon 76.6950, Nilgiris North"
  *   "Lat: 11.41 Lon: 76.69"
  *
- * Mapping (4km x 4km Ooty bounding box):
- * - Lat 11.3900..11.4300 (south -> north) maps to y 39..0
- * - Lon 76.6750..76.7150 (west  -> east)  maps to x 0..39
- *
  * @param {string} smsText
- * @returns {{ x:number, y:number, rawLat:number|null, rawLon:number|null, isValid:boolean }}
+ * @returns {{ x:number|null, y:number|null, rawLat:number|null, rawLon:number|null, isValid:boolean, reason:string|null }}
  */
 export function parseFsiSms(smsText) {
   const text = String(smsText ?? '');
@@ -48,41 +39,35 @@ export function parseFsiSms(smsText) {
   const rawLat = latMatch ? toNumber(latMatch[1]) : null;
   const rawLon = lonMatch ? toNumber(lonMatch[1]) : null;
 
-  const hasCoords = Number.isFinite(rawLat) && Number.isFinite(rawLon);
-  const inBounds =
-    hasCoords &&
-    rawLat >= OOTY_BBOX.minLat &&
-    rawLat <= OOTY_BBOX.maxLat &&
-    rawLon >= OOTY_BBOX.minLon &&
-    rawLon <= OOTY_BBOX.maxLon;
-
-  if (!inBounds) {
+  if (!Number.isFinite(rawLat) || !Number.isFinite(rawLon)) {
     return {
-      x: DEFAULT_GRID_CELL.x,
-      y: DEFAULT_GRID_CELL.y,
-      rawLat: hasCoords ? rawLat : null,
-      rawLon: hasCoords ? rawLon : null,
+      x: null,
+      y: null,
+      rawLat: null,
+      rawLon: null,
       isValid: false,
+      reason: 'INVALID_FORMAT',
     };
   }
 
-  const latSpan = OOTY_BBOX.maxLat - OOTY_BBOX.minLat; // 0.04
-  const lonSpan = OOTY_BBOX.maxLon - OOTY_BBOX.minLon; // 0.04
-
-  // Normalize to 0..1 within bbox.
-  const lonNorm = (rawLon - OOTY_BBOX.minLon) / lonSpan; // west->east
-  const latNorm = (rawLat - OOTY_BBOX.minLat) / latSpan; // south->north
-
-  // Map to 0..39 grid indices.
-  // x: west->east, y: north->south (y=0 is northern ridge/top row).
-  const x = clamp(Math.round(lonNorm * 39), 0, 39);
-  const y = clamp(Math.round((1 - latNorm) * 39), 0, 39);
+  const cell = latLonToGrid(rawLat, rawLon);
+  if (!cell) {
+    return {
+      x: null,
+      y: null,
+      rawLat,
+      rawLon,
+      isValid: false,
+      reason: 'OUT_OF_SECTOR',
+    };
+  }
 
   return {
-    x,
-    y,
+    x: cell.x,
+    y: cell.y,
     rawLat,
     rawLon,
     isValid: true,
+    reason: null,
   };
 }
