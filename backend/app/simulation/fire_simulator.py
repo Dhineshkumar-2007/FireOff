@@ -196,7 +196,7 @@ def run_one_scenario(
 
     burning_cells = sum(1 for row in burn for value in row if value > 0.2)
     ember_cells = sum(1 for row in ember for value in row if value > 0.2)
-    trap_cells = sum(1 for row in trap if row)
+    trap_cells = sum(1 for row in trap for cell in row if cell)
 
     return {
         "name": scenario.name,

@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import {
   Circle,
   CircleMarker,
@@ -48,6 +48,11 @@ const FIRELINE_STYLE = {
   className: 'vr-fireline',
 };
 
+/**
+ * Fit the Leaflet viewport to the Ooty sector once the map is ready.
+ * `useMap()` is a Hook, so it must be called at the top level of a React
+ * component rendered inside <MapContainer> (never inside useEffect).
+ */
 function FitSector({ bounds }) {
   const map = useMap();
   useEffect(() => {
@@ -56,6 +61,10 @@ function FitSector({ bounds }) {
   return null;
 }
 
+/**
+ * Translate map clicks into grid cells. Rendered inside <MapContainer> so
+ * `useMapEvents()` runs during render in a valid React component.
+ */
 function ClickHandler({ onClick }) {
   useMapEvents({
     click(evt) {
@@ -67,19 +76,17 @@ function ClickHandler({ onClick }) {
   return null;
 }
 
-/** Build lightweight marching-squares elevation contour segments from the grid. */
 function buildContourSegments(grid, levels) {
   const segments = [];
   const size = grid?.length ?? 0;
   if (size < 2) return segments;
-
   for (const level of levels) {
     for (let y = 0; y < size - 1; y++) {
       for (let x = 0; x < size - 1; x++) {
-        const e00 = grid[y][x]?.elevation ?? 0;
-        const e10 = grid[y][x + 1]?.elevation ?? 0;
-        const e11 = grid[y + 1][x + 1]?.elevation ?? 0;
-        const e01 = grid[y + 1][x]?.elevation ?? 0;
+        const e00 = grid[y] && grid[y][x] ? grid[y][x].elevation : 0;
+        const e10 = grid[y] && grid[y][x + 1] ? grid[y][x + 1].elevation : 0;
+        const e11 = grid[y + 1] && grid[y + 1][x + 1] ? grid[y + 1][x + 1].elevation : 0;
+        const e01 = grid[y + 1] && grid[y + 1][x] ? grid[y + 1][x].elevation : 0;
         const corners = [
           { x, y, e: e00 },
           { x: x + 1, y, e: e10 },
@@ -104,8 +111,8 @@ function buildContourSegments(grid, levels) {
           const p = crossings[i];
           const q = crossings[i + 1];
           segments.push([
-            gridToLatLon(p.x, p.y, size),
-            gridToLatLon(q.x, q.y, size),
+            gridToLatLon(p.x, p.y),
+            gridToLatLon(q.x, q.y),
           ]);
         }
       }
@@ -114,13 +121,12 @@ function buildContourSegments(grid, levels) {
   return segments;
 }
 
-/** Convert a probability layer into local polygons for the offline NN heatmap. */
 function heatmapToGeoJson(size, layer, threshold) {
   const features = [];
   if (!Array.isArray(layer)) return { type: 'FeatureCollection', features };
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < (layer[y]?.length ?? 0); x++) {
-      const value = layer[y][x] ?? 0;
+      const value = layer[y] && layer[y][x] ? layer[y][x] : 0;
       if (value < threshold) continue;
       const [[south, west], [north, east]] = gridToBounds(x, y, size);
       features.push({
@@ -163,17 +169,18 @@ export default function TacticalMap({
   const canvasRenderer = useMemo(() => L.canvas(), []);
 
   const fireCells = useMemo(
-    () => gridCellsToGeoJson(grid, (c) => c.fireRisk > 0.18 && c.fuel !== 'water'),
+    () =>
+      gridCellsToGeoJson(grid, (c) => c && c.fuel !== 'water' && c.fireRisk > 0.18),
     [grid],
   );
   const emberCells = useMemo(
-    () => gridCellsToGeoJson(
-      grid,
-      (c) => c.emberRisk > 0.28 && c.fireRisk <= 0.6 && c.fuel !== 'water' && c.fuel !== 'shola',
-    ),
+    () =>
+      gridCellsToGeoJson(grid, (c) =>
+        c && c.emberRisk > 0.28 && c.fireRisk <= 0.6 && c.fuel !== 'water' && c.fuel !== 'shola',
+      ),
     [grid],
   );
-  const trapCells = useMemo(() => gridCellsToGeoJson(grid, (c) => c.isTrap), [grid]);
+  const trapCells = useMemo(() => gridCellsToGeoJson(grid, (c) => c && c.isTrap), [grid]);
   const terrainCells = useMemo(() => gridCellsToGeoJson(grid, () => true), [grid]);
   const nnBurnCells = useMemo(
     () => heatmapToGeoJson(grid.length, heatmap?.burn, 0.2),
@@ -188,7 +195,8 @@ export default function TacticalMap({
     [grid.length, forecastHeatmap],
   );
   const contourSegments = useMemo(
-    () => buildContourSegments(grid, [1960, 2000, 2040, 2080, 2120, 2160, 2200, 2240, 2280, 2320]),
+    () =>
+      buildContourSegments(grid, [1960, 2000, 2040, 2080, 2120, 2160, 2200, 2240, 2280, 2320]),
     [grid],
   );
 
@@ -223,9 +231,10 @@ export default function TacticalMap({
       <MapContainer
         center={center}
         zoom={14}
-        minZoom={13}
-        maxZoom={17}
+        minZoom={8}
+        maxZoom={18}
         className="vr-leaflet-map"
+        style={{ width: '100%', height: '700px' }}
         scrollWheelZoom
         attributionControl={false}
       >
@@ -251,12 +260,7 @@ export default function TacticalMap({
               key={`contour-${revision}-${index}`}
               positions={segment}
               interactive={false}
-              pathOptions={{
-                color: 'rgba(226,232,240,0.22)',
-                weight: 1,
-                opacity: 0.55,
-                className: 'vr-elevation-contour',
-              }}
+              pathOptions={{ color: 'rgba(226,232,240,0.22)', weight: 1, opacity: 0.55, className: 'vr-elevation-contour' }}
             />
           ))}
         </Pane>
@@ -326,24 +330,9 @@ export default function TacticalMap({
         </Pane>
 
         <Pane name="fire-overlay" style={{ zIndex: 410 }}>
-          <GeoJSON
-            key={`fire-${revision}`}
-            data={fireCells}
-            renderer={canvasRenderer}
-            style={() => FIRE_STYLE}
-          />
-          <GeoJSON
-            key={`ember-${revision}`}
-            data={emberCells}
-            renderer={canvasRenderer}
-            style={() => EMBER_STYLE}
-          />
-          <GeoJSON
-            key={`trap-${revision}`}
-            data={trapCells}
-            renderer={canvasRenderer}
-            style={() => TRAP_STYLE}
-          />
+          <GeoJSON key={`fire-${revision}`} data={fireCells} renderer={canvasRenderer} style={() => FIRE_STYLE} />
+          <GeoJSON key={`ember-${revision}`} data={emberCells} renderer={canvasRenderer} style={() => EMBER_STYLE} />
+          <GeoJSON key={`trap-${revision}`} data={trapCells} renderer={canvasRenderer} style={() => TRAP_STYLE} />
         </Pane>
 
         <Pane name="routes" style={{ zIndex: 430 }}>
@@ -389,7 +378,6 @@ export default function TacticalMap({
               pathOptions={FIRELINE_STYLE}
             />
           )}
-
           {squads.map((squad) => {
             const route = squad.deploymentPath || [];
             const escape = squad.escapeRoute || [];
@@ -415,6 +403,7 @@ export default function TacticalMap({
                       color: '#22c55e',
                       weight: active ? 5 : 3,
                       opacity: active ? 0.95 : 0.72,
+                      dashArray: '2 7',
                       className: 'vr-escape-route',
                     }}
                   />
@@ -422,32 +411,22 @@ export default function TacticalMap({
               </React.Fragment>
             );
           })}
-
-          {tankers.map((tanker, index) => {
-            const nearest = squads.reduce((best, squad) => {
-              if (typeof squad.tankerDistanceMeters !== 'number') return best;
-              return best === null || squad.tankerDistanceMeters < best ? squad.tankerDistanceMeters : best;
-            }, null);
-            return (
-              <CircleMarker
-                key={tanker.id || `tanker-${index}`}
-                center={gridToLatLon(tanker.x, tanker.y)}
-                radius={8}
-                pathOptions={{
-                  color: '#cffafe',
-                  fillColor: '#22d3ee',
-                  fillOpacity: 0.95,
-                  weight: 2,
-                  className: 'vr-tanker-marker',
-                }}
-              >
-                <Tooltip>
-                  {tanker.name} • nearest crew {nearest != null ? `${nearest} m` : 'n/a'}
-                </Tooltip>
-              </CircleMarker>
-            );
-          })}
-
+          {tankers.map((tanker, index) => (
+            <CircleMarker
+              key={tanker.id || `tanker-${index}`}
+              center={gridToLatLon(tanker.x, tanker.y)}
+              radius={8}
+              pathOptions={{
+                color: '#cffafe',
+                fillColor: '#22d3ee',
+                fillOpacity: 0.95,
+                weight: 2,
+                className: 'vr-tanker-marker',
+              }}
+            >
+              <Tooltip>{tanker.name} • nearest crew {tanker.nearestCrewMeters || 'n/a'}</Tooltip>
+            </CircleMarker>
+          ))}
           {fireline.map((p, index) => (
             <CircleMarker
               key={`fireline-${revision}-${index}`}
@@ -482,26 +461,18 @@ export default function TacticalMap({
               </CircleMarker>
             );
           })}
-
-          {drones.map((drone) => (
-            <CircleMarker
-              key={`drone-${drone.id}-${revision}`}
-              center={gridToLatLon(drone.position.x, drone.position.y)}
-              radius={6}
-              pathOptions={{
-                color: '#fdf4ff',
-                fillColor: drone.color,
-                fillOpacity: 1,
-                weight: 2,
-                className: 'vr-drone-marker',
-              }}
-            >
-              <Tooltip>
-                {drone.callsign} • {drone.status} • battery {drone.battery}% • info gain {drone.infoGain}
-              </Tooltip>
-            </CircleMarker>
-          ))}
-
+          {drones.map((drone) => {
+            return (
+              <CircleMarker
+                key={`drone-${drone.id}-${revision}`}
+                center={gridToLatLon(drone.position.x, drone.position.y)}
+                radius={6}
+                pathOptions={{ color: '#fdf4ff', fillColor: drone.color, fillOpacity: 1, weight: 2, className: 'vr-drone-marker' }}
+              >
+                <Tooltip>{drone.callsign} • {drone.status} • battery {drone.battery}% • info gain {drone.infoGain}</Tooltip>
+              </CircleMarker>
+            );
+          })}
           {incidents.map((incident) => (
             <CircleMarker
               key={incident.incident_id}
@@ -515,12 +486,9 @@ export default function TacticalMap({
                 className: 'vr-incident-marker',
               }}
             >
-              <Tooltip>
-                OBSERVED • {incident.source} • {incident.incident_id} • {new Date(incident.observed_at).toLocaleString()}
-              </Tooltip>
+              <Tooltip>OBSERVED • {incident.source} • {incident.incident_id} • {new Date(incident.observed_at).toLocaleString()}</Tooltip>
             </CircleMarker>
           ))}
-
           {fireOrigin && (
             <CircleMarker
               center={gridToLatLon(fireOrigin.x, fireOrigin.y)}
@@ -530,7 +498,6 @@ export default function TacticalMap({
               <Tooltip>FIRE ORIGIN ({fireOrigin.x}, {fireOrigin.y})</Tooltip>
             </CircleMarker>
           )}
-
           {rangerPos && (
             <CircleMarker
               center={gridToLatLon(rangerPos.x, rangerPos.y)}
@@ -548,17 +515,17 @@ export default function TacticalMap({
       <div className="vr-map-legend" aria-label="Map legend">
         {dataMode === 'real' && <Legend color="#a855f7" label="Predicted occurrence" />}
         {dataMode === 'real' && <Legend color="#dc2626" label="Observed incident" />}
-        <Legend color="#fb923c" label="NN burn heatmap" />
-        <Legend color="#ef4444" label="Fire spread" />
-        <Legend color="#fbbf24" label="Ember / trap" />
-        <Legend color="#f0abfc" label="MARL drone path / scan cone" />
-        <Legend color="#8b7a2c" label="Eucalyptus fuel" />
-        <Legend color="#116b45" label="Damp shola barrier" />
-        <Legend color="rgba(226,232,240,0.35)" label="Ooty elevation contour" />
-        <Legend color="#22d3ee" label="Water / tanker (road node)" />
-        <Legend color="#f8fafc" label="Containment fireline" />
-        <Legend color="#38bdf8" label="Deployment route" />
-        <Legend color="#4ade80" label="A* escape route" />
+        <Legend color="#fb923c" label="NN Burn Heatmap" />
+        <Legend color="#ef4444" label="Fire Spread" />
+        <Legend color="#fbbf24" label="Ember / Trap" />
+        <Legend color="#f0abfc" label="MARL Drone Path / Scan Cone" />
+        <Legend color="#8b7a2c" label="Eucalyptus Fuel" />
+        <Legend color="#116b45" label="Damp Shola Barrier" />
+        <Legend color="rgba(226,232,240,0.35)" label="Ooty Elevation Contour" />
+        <Legend color="#22d3ee" label="Water / Tanker (Road Node)" />
+        <Legend color="#f8fafc" label="Containment Fireline" />
+        <Legend color="#38bdf8" label="Deployment Route" />
+        <Legend color="#4ade80" label="A* Escape Route" />
       </div>
     </div>
   );
@@ -567,7 +534,7 @@ export default function TacticalMap({
 function Legend({ color, label }) {
   return (
     <div className="vr-legend-row">
-      <span className="legend-swatch" style={{ background: color, color }} />
+      <span className="legend-swatch" style={{ background: color }} />
       <span>{label}</span>
     </div>
   );

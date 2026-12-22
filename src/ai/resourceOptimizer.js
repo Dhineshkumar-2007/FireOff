@@ -261,16 +261,39 @@ function evaluateGenome(genome, ctx) {
     return { loss: 1e6, objectives: [1e5, 1e5, 1e5, 1e5], lineCells, tankerCells, invalid: true };
   }
 
+  // Spatial indexing: pre-compute a 1D bitset lookup map of cells within Chebyshev distance 2
+  // of any line cell, replacing O(K) some() with O(1) array lookup.
+  const gridWidth = ctx.grid[0] ? ctx.grid[0].length : 0;
+  const protectedMap = new Uint8Array(ctx.grid.length * gridWidth);
+  lineCells.forEach((p) => {
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const ny = p.y + dy;
+        const nx = p.x + dx;
+        if (ny >= 0 && ny < ctx.grid.length && nx >= 0 && nx < ctx.grid[ny]?.length) {
+          protectedMap[ny * gridWidth + nx] = 1;
+        }
+      }
+    }
+  });
+
   let ecologicalBurned = 0;
   let baselineBurned = 0;
   for (let y = 0; y < ctx.grid.length; y++) {
-    for (let x = 0; x < ctx.grid[y].length; x++) {
-      const burn = ctx.heatmap?.burn?.[y]?.[x] ?? 0;
+    const row = ctx.grid[y];
+    const heatRow = ctx.heatmap?.burn?.[y];
+    const rowOffset = y * gridWidth;
+
+    for (let x = 0; x < row.length; x++) {
+      const burn = heatRow?.[x] ?? 0;
       if (burn < 0.45) continue;
-      const value = ECOLOGICAL_VALUE[ctx.grid[y][x].fuel] ?? 0.5;
+
+      const value = ECOLOGICAL_VALUE[row[x].fuel] ?? 0.5;
       const weighted = value * burn;
       baselineBurned += weighted;
-      if (!lineCells.some((p) => chebyshev(p, { x, y }) <= 2)) ecologicalBurned += weighted;
+
+      // O(1) lookup instead of O(K) search via protectedMap bitset
+      if (!protectedMap[rowOffset + x]) ecologicalBurned += weighted;
     }
   }
 

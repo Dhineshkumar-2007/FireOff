@@ -20,6 +20,23 @@ _loaded_artifact: ModelArtifact | None = None
 _loaded_path: Path | None = None
 
 
+def _classify_data_status(status: str) -> str:
+    """Classify dataset provenance into explicit categories.
+
+    Returns one of: REAL_OBSERVATIONS, SYNTHETIC_DEMO, MIXED_DATA, UNKNOWN
+    """
+    if not status:
+        return "UNKNOWN"
+    s = str(status).upper()
+    if "REAL" in s and "DEMO" not in s and "SYNTHETIC" not in s:
+        return "REAL_OBSERVATIONS"
+    if "DEMO" in s or "SYNTHETIC" in s:
+        return "SYNTHETIC_DEMO"
+    if "MIXED" in s:
+        return "MIXED_DATA"
+    return "UNKNOWN"
+
+
 def load_model(force: bool = False) -> ModelArtifact | None:
     """Load the local checkpoint. Missing checkpoints are reported, not invented."""
     global _loaded_artifact, _loaded_path
@@ -59,8 +76,9 @@ def model_status() -> dict[str, Any]:
         }
 
     status = str(artifact.get("data_status", "UNKNOWN"))
-    demo = "DEMO" in status.upper() or "SYNTHETIC" in status.upper()
-    validated = bool(artifact.get("validated_on_nilgiris")) and not demo
+    data_provenance = _classify_data_status(status)
+    demo = data_provenance == "SYNTHETIC_DEMO"
+    validated = artifact.get("validated_on_nilgiris") and data_provenance == "REAL_OBSERVATIONS"
     model_state = "DEMO_MODEL" if demo else "TRAINED_MODEL"
     comparison = artifact.get("comparison", {})
     selected = artifact.get("model_name", "")
@@ -78,6 +96,7 @@ def model_status() -> dict[str, Any]:
         "model_version": artifact.get("version", "unknown"),
         "trained_at": artifact.get("trained_at"),
         "data_status": status,
+        "data_provenance": data_provenance,
         "validated_on_nilgiris": validated,
         "metrics": comparison.get(selected, {}),
         "warnings": warnings,
@@ -140,6 +159,7 @@ def predict_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "evidence": evidence,
                 "cell_id": record.get("cell_id") or str(index),
                 "simulated_input": bool(record.get("simulated_input", False)),
+                "data_provenance": status["data_provenance"],
             }
         )
     return outputs

@@ -33,6 +33,20 @@ from .preprocessing import (
 MODEL_VERSION_PREFIX = "vr-occurrence"
 
 
+def _classify_data_status(status: str) -> str:
+    """Classify dataset provenance into explicit categories."""
+    if not status:
+        return "UNKNOWN"
+    s = str(status).upper()
+    if "REAL" in s and "DEMO" not in s and "SYNTHETIC" not in s:
+        return "REAL_OBSERVATIONS"
+    if "DEMO" in s or "SYNTHETIC" in s:
+        return "SYNTHETIC_DEMO"
+    if "MIXED" in s:
+        return "MIXED_DATA"
+    return "UNKNOWN"
+
+
 def generate_demo_dataset(path: Path, rows: int = 600, seed: int = 42) -> Path:
     """Create a deterministic SYNTHETIC development dataset.
 

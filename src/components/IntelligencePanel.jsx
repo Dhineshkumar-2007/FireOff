@@ -230,7 +230,7 @@ function DecisionSection({ decision, onAnalyze, onApprove, loading, apiState, da
               <p>{recommendation?.expected_benefit}</p>
               <div className="ai-feature-row">
                 <span className="ai-feature-label">EVIDENCE</span>
-                {(recommendation?.evidence || []).map((item) => <span key={item} className="ai-feature-chip">{item}</span>)}
+                {(recommendation?.evidence || []).map((item, index) => <span key={`evidence-${index}`} className="ai-feature-chip">{item}</span>)}
               </div>
             </div>
 

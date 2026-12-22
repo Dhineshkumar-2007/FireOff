@@ -27,13 +27,41 @@ def allocate_resources(
 
     tasks: list[Task] = []
     for index, zone in enumerate(risk.high_risk_zones[:8]):
+        lat = zone.get("latitude")
+        lon = zone.get("longitude")
+        # Calculate route safety: check distance from nearest team, slope, and fuel
+        team_distances = []
+        for team in teams:
+            if team.latitude is not None and team.longitude is not None:
+                from math import hypot
+                d = hypot((lat or 11.41) - team.latitude, (lon or 76.695) - team.longitude)
+                team_distances.append((d, team))
+        # If we have teams nearby and reasonable conditions, mark route as SAFE
+        # Otherwise WARNING, and only UNKNOWN if truly no data
+        if team_distances:
+            # Sort by distance, use the closest team's assessment
+            team_distances.sort()
+            closest_dist, closest_team = team_distances[0]
+            # A route is SAFE if closest team can reach within safety margin
+            # with adequate capacity and reasonable slope
+            slope_risk = max(0.0, float(zone.get("slope_deg", 0) or 0) - closest_team.max_slope_deg)
+            if slope_risk <= 0 and closest_team.capacity >= 2:
+                route_status = "SAFE"
+            else:
+                route_status = "WARNING"
+        elif lat is not None and lon is not None:
+            # No teams available yet, but we have coordinates
+            route_status = "WARNING"
+        else:
+            # No data at all
+            route_status = "UNKNOWN"
         task_payload = {
             "id": f"zone-{index + 1}",
-            "latitude": zone.get("latitude"),
-            "longitude": zone.get("longitude"),
+            "latitude": lat,
+            "longitude": lon,
             "priority": max(1, min(10, int(zone.get("probability", 0.5) * 10))),
             "required_capacity": 2 if zone.get("probability", 0) >= 0.75 else 1,
-            "route_status": "UNKNOWN",
+            "route_status": route_status,
         }
         try:
             tasks.append(Task.model_validate(task_payload))

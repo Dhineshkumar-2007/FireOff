@@ -119,6 +119,7 @@ export default function App() {
   const [modelInfo, setModelInfo] = useState(() => getFireModelInfo());
   const [modelVersion, setModelVersion] = useState(0);
   const [fogMode, setFogMode] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(true);
 
   const [dataMode, setDataMode] = useState('simulation');
   const [observationWeather, setObservationWeather] = useState({
@@ -380,15 +381,15 @@ export default function App() {
     [dataMode, predictions],
   );
 
-  const activeModelStatus = dataMode === 'real' && backendModelStatus
+  const activeModelStatus = backendModelStatus
     ? backendModelStatus
     : {
         model_status: 'UNTRAINED_MODEL',
-        model_version: modelInfo.source,
-        data_status: 'LOCAL_BROWSER_MODEL',
+        model_version: 'none',
+        data_status: 'NO_CHECKPOINT',
         validated_on_nilgiris: false,
         warnings: [
-          'Browser model powers local simulation. It is not a validated real-data occurrence model.',
+          "No trained checkpoint is installed. Run python -m backend.app.ml.train --demo for a clearly labelled DEMO model or supply a real historical CSV.",
         ],
       };
 
@@ -453,10 +454,14 @@ export default function App() {
   }, [dataMode, featureRecords]);
 
   const fireAlert = useCallback((level, opts = {}) => {
-    const result = triggerRangerAlert(level, activeRoute.nextBearing, activeRoute.distanceMeters, opts);
+    const speakEnabled = opts.speak !== false && voiceEnabled;
+    const result = triggerRangerAlert(level, activeRoute.nextBearing, activeRoute.distanceMeters, {
+      ...opts,
+      speak: speakEnabled,
+    });
     setLastAlert(result);
     return result;
-  }, [activeRoute.nextBearing, activeRoute.distanceMeters]);
+  }, [activeRoute.nextBearing, activeRoute.distanceMeters, voiceEnabled]);
 
   const handleSos = useCallback(() => {
     const result = fireAlert('TRAP');
@@ -906,6 +911,8 @@ export default function App() {
         fogMode={fogMode}
         onToggleFog={handleToggleFog}
         offlineCacheReady={Boolean(offlineSyncStatus?.ready)}
+        voiceEnabled={voiceEnabled}
+        onToggleVoice={() => setVoiceEnabled((v) => !v)}
       />
       <DataModeSwitcher
         dataMode={dataMode}

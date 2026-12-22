@@ -57,7 +57,7 @@ function DualConvergenceChart({ series = [] }) {
       </div>
       <svg viewBox="0 0 100 46" preserveAspectRatio="none" role="img" aria-label="Genetic optimizer convergence curve">
         {[6, 16, 26, 36, 42].map((y) => (
-          <line key={y} x1="0" y1={y} x2="100" y2={y} stroke="rgba(148,163,184,0.16)" strokeWidth="0.35" />
+          <line key={`convergence-line-${y}`} x1="0" y1={y} x2="100" y2={y} stroke="rgba(148,163,184,0.16)" strokeWidth="0.35" />
         ))}
         {points.eco && (
           <polyline

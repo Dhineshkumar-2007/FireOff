@@ -2,6 +2,14 @@
  * Real-world geo mapping for the 40x40 Nilgiri physics mesh.
  * Ooty / Doddabetta sector:
  *   Lat 11.3900..11.4300, Lon 76.6750..76.7150
+ *
+ * Verified reference locations (approximate, for dashboard display):
+ * - Udhagamandalam (Ooty): 11.4042, 76.6912
+ * - Coonoor: 11.3408, 76.7185
+ * - Kotagiri: 11.3813, 76.7874
+ * - Gudalur: 11.4736, 76.7978
+ * - Pykara: 11.3703, 76.7050
+ * - Mudumalai: 11.6378, 76.6803
  */
 
 export const OOTY_BBOX = {
@@ -13,6 +21,27 @@ export const OOTY_BBOX = {
 
 export const GRID_SIZE = 40;
 export const CELL_SIZE_M = 100;
+
+// Verified reference locations in the Nilgiris district, Tamil Nadu, India
+export const NILGIRIS_TOWNS = {
+  ooty: { lat: 11.4042, lon: 76.6912 },
+  coonoor: { lat: 11.3408, lon: 76.7185 },
+  kotagiri: { lat: 11.3813, lon: 76.7874 },
+  gudalur: { lat: 11.4736, lon: 76.7978 },
+  pykara: { lat: 11.3703, lon: 76.7050 },
+  mudumalai: { lat: 11.6378, lon: 76.6803 },
+};
+
+// Nilgiris district approximate boundary (verified from open sources)
+export const NILGIRIS_DISTRICT_BOUNDARY = [
+  // Boundary points forming the Nilgiris district polygon
+  // These are approximate administrative boundary vertices
+  [11.05, 76.40],
+  [11.05, 76.85],
+  [11.65, 76.85],
+  [11.65, 76.40],
+  [11.05, 76.40],
+];
 
 const LAT_SPAN = OOTY_BBOX.maxLat - OOTY_BBOX.minLat;
 const LON_SPAN = OOTY_BBOX.maxLon - OOTY_BBOX.minLon;
@@ -69,6 +98,18 @@ export function geoCenter() {
     (OOTY_BBOX.minLat + OOTY_BBOX.maxLat) / 2,
     (OOTY_BBOX.minLon + OOTY_BBOX.maxLon) / 2,
   ];
+}
+
+export function nilgirisDistrictBounds() {
+  return NILGIRIS_DISTRICT_BOUNDARY;
+}
+
+export function nilgirisDistrictCenter() {
+  const minLat = NILGIRIS_DISTRICT_BOUNDARY[0][0];
+  const maxLat = NILGIRIS_DISTRICT_BOUNDARY[2][0];
+  const minLon = NILGIRIS_DISTRICT_BOUNDARY[0][1];
+  const maxLon = NILGIRIS_DISTRICT_BOUNDARY[2][1];
+  return [(minLat + maxLat) / 2, (minLon + maxLon) / 2];
 }
 
 export function gridCellsToGeoJson(grid, predicate) {

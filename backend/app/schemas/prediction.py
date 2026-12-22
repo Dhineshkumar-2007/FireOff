@@ -57,7 +57,7 @@ class OccurrencePrediction(BaseModel):
     uncertainty: float | None = None
     evidence: list[str] = Field(default_factory=list)
     cell_id: str | None = None
-    simulated_input: bool = False
+    data_provenance: str = "UNKNOWN"
 
 
 class OccurrencePredictionResponse(OccurrencePrediction):
@@ -90,6 +90,8 @@ class ModelStatusResponse(BaseModel):
     model_version: str
     trained_at: datetime | None = None
     data_status: str
+    data_provenance: str = "UNKNOWN"
     validated_on_nilgiris: bool = False
     metrics: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
