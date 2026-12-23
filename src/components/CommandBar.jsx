@@ -62,13 +62,13 @@ export const COMMAND_NAV_TABS = [
   { id: 'deploy', label: 'Deployment', shortLabel: 'Deploy', icon: Shield },
   { id: 'sms', label: 'SMS Dispatch', shortLabel: 'SMS', icon: TerminalSquare },
   { id: 'forecast', label: 'Forecast', shortLabel: 'Forecast', icon: BrainCircuit },
+  { id: 'viirs', label: 'VIIRS Detection', shortLabel: 'VIIRS', icon: Satellite },
   { id: 'incidents', label: 'Incidents', shortLabel: 'Incidents', icon: Satellite },
   { id: 'decisions', label: 'Decisions', shortLabel: 'Decisions', icon: Cpu },
   { id: 'resources', label: 'Resources', shortLabel: 'Resources', icon: Users },
   { id: 'ai', label: 'AI Explain', shortLabel: 'AI', icon: Cpu },
   { id: 'telemetry', label: 'Telemetry', shortLabel: 'Telemetry', icon: Activity },
 ];
-
 export const FIELD_NAV_TABS = [
   { id: 'hud', label: 'Squad Escape HUD', shortLabel: 'Squad HUD', icon: Radio },
   { id: 'packet', label: 'Offline Packet', shortLabel: 'Packet', icon: TerminalSquare },
