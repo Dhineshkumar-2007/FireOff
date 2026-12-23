@@ -16,6 +16,7 @@ import {
 } from './components/CommandBar.jsx';
 import AiExplainabilityPanel from './components/AiExplainabilityPanel.jsx';
 import IntelligencePanel from './components/IntelligencePanel.jsx';
+import ViirsDetection from './components/ViirsDetection.jsx';
 
 import { createNilgiriGrid, GRID_SIZE } from './data/nilgiriGrid.js';
 import { findSafeRoute } from './engine/safeRouter.js';
@@ -840,19 +841,28 @@ export default function App() {
   }, [apiState.stale, decision, showToast]);
 
   const handleDataModeChange = useCallback((nextDataMode) => {
-    setDataMode(nextDataMode);
-    setDecision(null);
-    setActiveTab((tab) => (
-      tab === 'forecast' || tab === 'incidents' || tab === 'decisions' || tab === 'resources' ? tab : 'tactical'
-    ));
-    showToast(
-      nextDataMode === 'real'
-        ? 'REAL DATA MODE — observations separated from predictions; syncing local backend if available'
-        : 'SIMULATION MODE — all scenario inputs are simulated locally',
-      nextDataMode === 'real' ? 'info' : 'warn',
-    );
-  }, [showToast]);
-
+  setDataMode(nextDataMode);
+  setDecision(null);
+  setActiveTab((tab) => (
+    [
+      'forecast',
+      'incidents',
+      'decisions',
+      'resources',
+      'viirs',
+      'ai',
+      'telemetry',
+    ].includes(tab)
+      ? tab
+      : 'tactical'
+  ));
+  showToast(
+    nextDataMode === 'real'
+      ? 'REAL DATA MODE — observations separated from predictions; syncing local backend if available'
+      : 'SIMULATION MODE — all scenario inputs are simulated locally',
+    nextDataMode === 'real' ? 'info' : 'warn',
+  );
+}, [showToast]);
   const resetDemo = useCallback(() => {
     setSmsText(DEFAULT_SMS);
     setLastSmsResult(null);
@@ -1191,7 +1201,28 @@ export default function App() {
             />
           </section>
         )}
+	        {commandMode && activeTab === 'viirs' && (
+  <section className="view-enter" aria-label="VIIRS Detection">
+    <div className="panel panel-pad">
+      <div className="section-header">
+        <div>
+          <h2 className="section-title">VIIRS Tactical Map</h2>
+          <div className="section-kicker">
+            Tactical overview • Terrain • Fire risk • Safe routes • Deployment
+          </div>
+        </div>
 
+        <span className="sector-pill connectivity-pill--online">
+          {dataMode === 'real' ? 'REAL DATA MODE' : 'SIMULATION MODE'}
+        </span>
+      </div>
+
+      <TacticalMap {...mapProps} />
+    </div>
+
+    <ViirsDetection />
+  </section>
+)}
         {commandMode && activeTab === 'ai' && (
           <section className="view-enter" aria-label="AI explainability">
             <AiExplainabilityPanel

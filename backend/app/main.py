@@ -8,14 +8,27 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .api import decisions, health, incidents, model, prediction, resources, simulation
+from .api import (
+    decisions,
+    health,
+    incidents,
+    model,
+    prediction,
+    resources,
+    simulation,
+    viirs,
+)
 from .config import settings
 from .logging_config import logger
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     settings.ensure_dirs()
-    logger.info("FireOff backend started in %s mode", settings.environment)
+    logger.info(
+        "FireOff backend started in %s mode",
+        settings.environment
+    )
     yield
 
 
@@ -24,10 +37,12 @@ app = FastAPI(
     version="0.2.0",
     description=(
         "Offline-capable decision support for Nilgiris wildfire operations. "
-        "Model status and SIMULATED/OBSERVED/PREDICTED labels must be preserved by clients."
+        "Model status and SIMULATED/OBSERVED/PREDICTED labels "
+        "must be preserved by clients."
     ),
     lifespan=lifespan,
 )
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -37,9 +52,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+# Register all API routers.
 for router in (
     health.router,
     prediction.router,
+    viirs.router,
     incidents.router,
     simulation.router,
     decisions.router,
@@ -50,13 +68,25 @@ for router in (
 
 
 @app.exception_handler(ValueError)
-async def value_error_handler(_: Request, exc: ValueError) -> JSONResponse:
-    return JSONResponse(status_code=400, content={"detail": str(exc)})
+async def value_error_handler(
+    _: Request,
+    exc: ValueError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=400,
+        content={"detail": str(exc)}
+    )
 
 
 @app.exception_handler(RuntimeError)
-async def runtime_error_handler(_: Request, exc: RuntimeError) -> JSONResponse:
-    return JSONResponse(status_code=503, content={"detail": str(exc)})
+async def runtime_error_handler(
+    _: Request,
+    exc: RuntimeError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"detail": str(exc)}
+    )
 
 
 @app.get("/")
