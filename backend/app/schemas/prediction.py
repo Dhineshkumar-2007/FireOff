@@ -94,4 +94,3 @@ class ModelStatusResponse(BaseModel):
     validated_on_nilgiris: bool = False
     metrics: dict[str, Any] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
-    warnings: list[str] = Field(default_factory=list)

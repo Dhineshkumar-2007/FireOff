@@ -7,7 +7,8 @@
  */
 
 const API_BASE = (
-  import.meta.env.VITE_FIREOFF_API_URL || 'http://localhost:8000'
+  import.meta.env.VITE_FIREOFF_API_URL ||
+  (import.meta.env.DEV ? '' : 'http://localhost:8000')
 ).replace(/\/$/, '');
 
 const REQUEST_TIMEOUT_MS = 3500;

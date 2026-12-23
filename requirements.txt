@@ -1,6 +1,7 @@
 numpy>=1.26.0
 pandas>=2.2.0
-scikit-learn>=1.5.0
+# Model artifacts were serialized with scikit-learn 1.9.x.
+scikit-learn>=1.5.0,<1.10
 scipy>=1.13.0
 joblib>=1.4.0
 fastapi>=0.115.0

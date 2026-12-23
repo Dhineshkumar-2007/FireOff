@@ -30,8 +30,17 @@ class Settings:
             os.getenv("FIREOFF_EVALUATION_REPORT", self.data_dir / "model_evaluation.json")
         )
         self.cors_origins = _csv_paths(
-            os.getenv("FIREOFF_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+            os.getenv(
+                "FIREOFF_CORS_ORIGINS",
+                "http://localhost:5173,http://127.0.0.1:5173,"
+                "http://localhost:5174,http://127.0.0.1:5174,"
+                "http://localhost:4173,http://127.0.0.1:4173",
+            )
         )
+        self.cors_origin_regex = os.getenv(
+            "FIREOFF_CORS_ORIGIN_REGEX",
+            r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+        ).strip()
         self.sector_name = os.getenv("FIREOFF_SECTOR_NAME", "Mudumalai-04")
         self.sector_bbox = {
             "min_lat": float(os.getenv("FIREOFF_MIN_LAT", "11.601")),

@@ -25,10 +25,7 @@ from .logging_config import logger
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     settings.ensure_dirs()
-    logger.info(
-        "FireOff backend started in %s mode",
-        settings.environment
-    )
+    logger.info("FireOff backend started in %s mode", settings.environment)
     yield
 
 
@@ -43,15 +40,19 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+cors_origins = list(settings.cors_origins)
+allow_all_origins = "*" in cors_origins
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins or ["*"],
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_origins=["*"] if allow_all_origins else cors_origins,
+    allow_origin_regex=(
+        None if allow_all_origins else (settings.cors_origin_regex or None)
+    ),
+    allow_credentials=not allow_all_origins,
+    allow_methods=["*"],
     allow_headers=["*"],
 )
-
 
 # Register all API routers.
 for router in (
@@ -68,25 +69,13 @@ for router in (
 
 
 @app.exception_handler(ValueError)
-async def value_error_handler(
-    _: Request,
-    exc: ValueError
-) -> JSONResponse:
-    return JSONResponse(
-        status_code=400,
-        content={"detail": str(exc)}
-    )
+async def value_error_handler(_: Request, exc: ValueError) -> JSONResponse:
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
 @app.exception_handler(RuntimeError)
-async def runtime_error_handler(
-    _: Request,
-    exc: RuntimeError
-) -> JSONResponse:
-    return JSONResponse(
-        status_code=503,
-        content={"detail": str(exc)}
-    )
+async def runtime_error_handler(_: Request, exc: RuntimeError) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
 @app.get("/")

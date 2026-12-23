@@ -2,8 +2,30 @@
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
+const BACKEND_URL = process.env.FIREOFF_BACKEND_URL || 'http://127.0.0.1:8000';
+const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+
+const apiProxy = {
+  '/api': {
+    target: BACKEND_URL,
+    changeOrigin: true,
+  },
+};
+
 // [MEMBER 3] Offline PWA Configuration
 export default defineConfig({
+  server: {
+    host: true,
+    port: 5173,
+    cors: { origin: [LOCAL_ORIGIN] },
+    proxy: apiProxy,
+  },
+  preview: {
+    host: true,
+    port: 4173,
+    cors: { origin: [LOCAL_ORIGIN] },
+    proxy: apiProxy,
+  },
   plugins: [
     react(),
     VitePWA({

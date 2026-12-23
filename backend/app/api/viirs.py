@@ -86,7 +86,7 @@ def viirs_status():
             "wildfire_probability": False,
         }
 
-    except (RuntimeError, OSError, ValueError, KeyError) as exc:
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
         raise HTTPException(
             status_code=503,
             detail=str(exc)
@@ -129,7 +129,7 @@ def predict_viirs(request: VIIRSPredictionRequest):
             ),
         }
 
-    except (RuntimeError, OSError, ValueError, KeyError) as exc:
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
         raise HTTPException(
             status_code=503,
             detail=str(exc)
