@@ -31,10 +31,17 @@ function gridDistanceMeters(a, b, gridSize) {
 }
 
 function gridToLatLon(x, y, gridSize) {
-  // Simplified: Ooty region approx 11.39-11.43 lat, 76.675-76.715 lon
-  const lat = 11.41 - (y / 40) * 0.04;
-  const lon = 76.695 + (x / 40) * 0.04;
-  return { lat, lon };
+  // Canonical Mudumalai-04 sector (must match src/utils/geoMapper.js).
+  const bbox = { minLat: 11.601, maxLat: 11.637, minLon: 76.4564, maxLon: 76.4931 };
+  const size = gridSize || 40;
+  const cx = clamp(Math.round(x), 0, size - 1);
+  const cy = clamp(Math.round(y), 0, size - 1);
+  const latT = 1 - (cy + 0.5) / size;
+  const lonT = (cx + 0.5) / size;
+  return {
+    lat: bbox.minLat + latT * (bbox.maxLat - bbox.minLat),
+    lon: bbox.minLon + lonT * (bbox.maxLon - bbox.minLon),
+  };
 }
 
 function chebyshev(a, b) {

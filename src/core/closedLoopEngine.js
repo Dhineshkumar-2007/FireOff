@@ -3,7 +3,7 @@
  *
  * One tick executes four chained stages:
  *   Step A  PREDICT   — TF.js on-device MLP predicts burn/ember probabilities
- *                       for the 40x40 Ooty twin and grows an uncertainty map
+ *                       for the 40x40 Mudumalai-04 twin and grows an uncertainty map
  *                       in dense fog / smoke sectors.
  *   Step B  RECON     — 3 MARL thermal drones seek highest
  *                       uncertainty * emberSpotProbability, collapse scanned
@@ -159,11 +159,46 @@ export function runClosedLoopTick({
     fogMode,
     precomputedHeatmap: feedbackPredicted,
   });
+
+  // Glance timeline: fire "now" vs fire in 30 minutes. Both are calibrated
+  // with the same thermal observations so the two perimeters are comparable.
+  const plus30Minutes = minutes + 30;
+  const rawPlus30 = simulateFireAI(baseGrid, fireOrigin, windDeg, windSpeed, plus30Minutes, {
+    fogMode,
+  });
+  const feedbackPlus30 = assimilateThermalObservations(rawPlus30.heatmap, observations, {
+    blend: 0.42,
+    neighborBlend: 0.25,
+  });
+  const calibratedPlus30 = simulateFireAI(
+    baseGrid,
+    fireOrigin,
+    windDeg,
+    windSpeed,
+    plus30Minutes,
+    {
+      fogMode,
+      precomputedHeatmap: feedbackPlus30,
+    },
+  );
+
   const calibratedUncertainty = summarizeUncertainty(calibratedCurrent.heatmap.uncertainty);
   const calibratedPredictedUncertainty = summarizeUncertainty(
     calibratedPredicted.heatmap.uncertainty,
   );
-  const hazardArrivalGrid = calibratedCurrent.arrivalGrid || null;
+  // Arrival times are expressed relative to "now" (minutes until fire reaches
+  // the cell from the current scenario time) so route safety compares them
+  // against evacuation time starting at 0. Cells already reached are 0.
+  const hazardArrivalGrid = Array.isArray(calibratedCurrent.arrivalGrid)
+    ? calibratedCurrent.arrivalGrid.map((row) =>
+        row.map((value) => {
+          if (value === null || value === undefined) return null;
+          const arrival = Number(value);
+          if (!Number.isFinite(arrival)) return null;
+          return round(Math.max(0, arrival - minutes), 1);
+        }),
+      )
+    : null;
 
   // -------------------------------------------------------------------------
   // STEP C — NSGA-II optimizer consuming calibrated predictions + constraints
@@ -376,6 +411,10 @@ export function runClosedLoopTick({
     // Step A raw + recalibrated outputs
     currentSim: calibratedCurrent,
     predictedSim: calibratedPredicted,
+    fireNowSim: calibratedCurrent,
+    firePlus30Sim: calibratedPlus30,
+    firePlus30Minutes: 30,
+    firePlus30AtMinutes: plus30Minutes,
     rawCurrentSim: rawCurrent,
     rawPredictedSim: rawPredicted,
     hazardArrivalGrid,

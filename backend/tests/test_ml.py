@@ -12,8 +12,8 @@ def test_preprocessing_handles_missing_values_and_filters_bad_geo(tmp_path):
     frame = pd.DataFrame(
         [
             {
-                "latitude": 11.41,
-                "longitude": 76.695,
+                "latitude": 11.6114,
+                "longitude": 76.4752,
                 "observed_at": "2024-01-01T00:00:00Z",
                 "temperature_c": 30,
                 "relative_humidity": 40,
@@ -23,7 +23,7 @@ def test_preprocessing_handles_missing_values_and_filters_bad_geo(tmp_path):
             },
             {
                 "latitude": 99,
-                "longitude": 76.695,
+                "longitude": 76.4752,
                 "observed_at": "2024-01-02T00:00:00Z",
                 "temperature_c": 28,
                 "fire_occurred": 0,

@@ -11,8 +11,10 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-GRID_SIZE = 40
-CELL_METRES = 100.0
+from ..config import settings
+
+GRID_SIZE = settings.grid_size
+CELL_METRES = settings.cell_metres
 
 FUEL_SPREAD = {
     "eucalyptus": 1.0,
@@ -40,13 +42,21 @@ def _clamp(value: float, low: float, high: float) -> float:
 
 
 def grid_from_latlon(latitude: float, longitude: float) -> tuple[int, int]:
-    """Map the documented Ooty corridor onto the 40x40 local mesh."""
-    x = int((longitude - 76.675) / 0.001)
-    y = int((11.43 - latitude) / 0.001)
+    """Map coordinates onto the 40x40 Mudumalai-04 mesh (same rules as frontend)."""
+    bbox = settings.sector_bbox
+    lat_span = bbox["max_lat"] - bbox["min_lat"]
+    lon_span = bbox["max_lon"] - bbox["min_lon"]
+    if lat_span <= 0 or lon_span <= 0:
+        raise ValueError("invalid sector bounding box configuration")
+    lon_t = (longitude - bbox["min_lon"]) / lon_span
+    lat_t = (bbox["max_lat"] - latitude) / lat_span
+    x = int(math.floor(lon_t * GRID_SIZE))
+    y = int(math.floor(lat_t * GRID_SIZE))
     return int(_clamp(x, 0, GRID_SIZE - 1)), int(_clamp(y, 0, GRID_SIZE - 1))
 
 
 def _synthetic_terrain() -> tuple[list[list[float]], list[list[float]], list[list[str]]]:
+    """Modelled scenario terrain (not observed elevation) for the Mudumalai-04 mesh."""
     elevation: list[list[float]] = []
     slope: list[list[float]] = []
     fuel: list[list[str]] = []
@@ -237,8 +247,8 @@ def run_simulation(payload: dict[str, Any]) -> dict[str, Any]:
         origin_x = item.get("ignition_x")
         origin_y = item.get("ignition_y")
         if origin_x is None or origin_y is None:
-            lat = float(item.get("latitude", 11.4102))
-            lon = float(item.get("longitude", 76.695))
+            lat = float(item.get("latitude", 11.6114))
+            lon = float(item.get("longitude", 76.4752))
             origin_x, origin_y = grid_from_latlon(lat, lon)
         scenarios.append(
             Scenario(

@@ -103,7 +103,7 @@ export default function CommandTwinView({
   smsText,
   onSmsTextChange,
   onTriggerSms,
-  onSampleOotyAlert,
+  onSampleMudumalaiAlert,
   lastSmsResult,
   // timeline / wind / map interaction
   minutes,
@@ -154,9 +154,9 @@ export default function CommandTwinView({
         <div className="panel panel-pad twin-stage">
           <div className="section-header twin-header">
             <div>
-              <h2 className="section-title">AI Command Twin — Live Ooty Tactical Overlay</h2>
+              <h2 className="section-title">AI Command Twin — Live Mudumalai-04 Tactical Overlay</h2>
               <div className="section-kicker">
-                Real Ooty geo-mesh • 40×40 cells mapped to Lat/Lon • TF.js local inference • 100m
+                Mudumalai-04 geo-mesh • 40×40 cells mapped to Lat/Lon • TF.js local inference • 100m
                 resolution
               </div>
             </div>
@@ -261,15 +261,15 @@ export default function CommandTwinView({
                     value={smsText}
                     onChange={(e) => onSmsTextChange(e.target.value)}
                     aria-label="FSI SMS alert text"
-                    placeholder="FSI Fire Alert: Lat 11.4102, Lon 76.6950, Nilgiris North"
+                    placeholder="FSI Fire Alert: Lat 11.6114, Lon 76.4752, Mudumalai Grassland Edge"
                   />
                   <button
                     type="button"
                     className="btn btn--cyan btn--block"
-                    onClick={onSampleOotyAlert}
+                    onClick={onSampleMudumalaiAlert}
                   >
                     <MapPin size={14} aria-hidden="true" style={{ marginRight: 6, verticalAlign: '-2px' }} />
-                    1-Click Sample Ooty Alert
+                    1-Click Sample Alert
                   </button>
                   <button
                     type="button"

@@ -49,7 +49,7 @@ const FIRELINE_STYLE = {
 };
 
 /**
- * Fit the Leaflet viewport to the Ooty sector once the map is ready.
+ * Fit the Leaflet viewport to the Mudumalai-04 sector once the map is ready.
  * `useMap()` is a Hook, so it must be called at the top level of a React
  * component rendered inside <MapContainer> (never inside useEffect).
  */
@@ -521,7 +521,7 @@ export default function TacticalMap({
         <Legend color="#f0abfc" label="MARL Drone Path / Scan Cone" />
         <Legend color="#8b7a2c" label="Eucalyptus Fuel" />
         <Legend color="#116b45" label="Damp Shola Barrier" />
-        <Legend color="rgba(226,232,240,0.35)" label="Ooty Elevation Contour" />
+        <Legend color="rgba(226,232,240,0.35)" label="SRTM Elevation Contour" />
         <Legend color="#22d3ee" label="Water / Tanker (Road Node)" />
         <Legend color="#f8fafc" label="Containment Fireline" />
         <Legend color="#38bdf8" label="Deployment Route" />

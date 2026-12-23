@@ -32,12 +32,17 @@ class Settings:
         self.cors_origins = _csv_paths(
             os.getenv("FIREOFF_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
         )
-        self.nilgiris_bbox = {
-            "min_lat": float(os.getenv("FIREOFF_MIN_LAT", "11.39")),
-            "max_lat": float(os.getenv("FIREOFF_MAX_LAT", "11.43")),
-            "min_lon": float(os.getenv("FIREOFF_MIN_LON", "76.67")),
-            "max_lon": float(os.getenv("FIREOFF_MAX_LON", "76.71")),
+        self.sector_name = os.getenv("FIREOFF_SECTOR_NAME", "Mudumalai-04")
+        self.sector_bbox = {
+            "min_lat": float(os.getenv("FIREOFF_MIN_LAT", "11.601")),
+            "max_lat": float(os.getenv("FIREOFF_MAX_LAT", "11.637")),
+            "min_lon": float(os.getenv("FIREOFF_MIN_LON", "76.4564")),
+            "max_lon": float(os.getenv("FIREOFF_MAX_LON", "76.4931")),
         }
+        # Backwards-compatible alias; both names point at the active sector.
+        self.nilgiris_bbox = self.sector_bbox
+        self.grid_size = 40
+        self.cell_metres = 100.0
         self.human_approval_required = os.getenv("FIREOFF_REQUIRE_APPROVAL", "1") != "0"
 
     def ensure_dirs(self) -> None:

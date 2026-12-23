@@ -2,7 +2,18 @@ from __future__ import annotations
 
 import pytest
 
-from backend.app.simulation.fire_simulator import run_simulation, run_one_scenario, Scenario
+from backend.app.simulation.fire_simulator import (
+    Scenario,
+    grid_from_latlon,
+    run_one_scenario,
+    run_simulation,
+)
+
+
+def test_grid_mapping_matches_mudumalai_sector():
+    assert grid_from_latlon(11.6114, 76.4752) == (20, 28)
+    assert grid_from_latlon(11.601, 76.4564) == (0, 39)
+    assert grid_from_latlon(11.637, 76.4931) == (39, 0)
 
 
 def test_fire_progression_and_wind_change():

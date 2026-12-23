@@ -48,7 +48,7 @@ function summarizePath(path) {
 }
 
 // --- SMS parser checks ---
-const sampleSms = 'FSI Fire Alert: Lat 11.4102, Lon 76.6950, Nilgiris North';
+const sampleSms = 'FSI Fire Alert: Lat 11.6114, Lon 76.4752, Mudumalai North';
 const parsed = parseFsiSms(sampleSms);
 console.log('=== SMS Parser ===');
 console.log('Input:', sampleSms);
@@ -56,8 +56,9 @@ console.log('Parsed:', parsed);
 assert(parsed.isValid === true, 'sample SMS should be valid');
 assert(Number.isInteger(parsed.x) && parsed.x >= 0 && parsed.x <= 39, 'parsed.x in range');
 assert(Number.isInteger(parsed.y) && parsed.y >= 0 && parsed.y <= 39, 'parsed.y in range');
-assert(parsed.rawLat === 11.4102, 'rawLat parsed');
-assert(parsed.rawLon === 76.695, 'rawLon parsed');
+assert(parsed.x === 20 && parsed.y === 28, `sample SMS maps to (20,28), got (${parsed.x},${parsed.y})`);
+assert(parsed.rawLat === 11.6114, 'rawLat parsed');
+assert(parsed.rawLon === 76.4752, 'rawLon parsed');
 
 const oob = parseFsiSms('FSI Fire Alert: Lat 11.5000, Lon 76.9000, Outside');
 console.log('Out-of-bounds parsed:', oob);

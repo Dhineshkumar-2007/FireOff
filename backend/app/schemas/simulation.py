@@ -11,8 +11,8 @@ class SimulationScenario(BaseModel):
     name: str | None = None
     ignition_x: int | None = Field(default=None, ge=0, le=39)
     ignition_y: int | None = Field(default=None, ge=0, le=39)
-    latitude: float = Field(default=11.4102, ge=11.0, le=13.0)
-    longitude: float = Field(default=76.695, ge=75.0, le=78.0)
+    latitude: float = Field(default=11.6114, ge=11.0, le=13.0)
+    longitude: float = Field(default=76.4752, ge=75.0, le=78.0)
     wind_speed_kmh: float = Field(default=15, ge=0, le=200)
     wind_direction_deg: float = Field(default=0, ge=0, le=360)
     duration_min: int = Field(default=30, ge=1, le=720)

@@ -145,7 +145,7 @@ export default function CommandPanel({
           <div>
             <h2 className="section-title">Resource Console</h2>
             <div className="section-kicker">
-              {dataMode === 'real' ? 'REAL DATA MODE' : 'SIMULATION MODE'} • Nilgiris North sector •{' '}
+              {dataMode === 'real' ? 'REAL DATA MODE' : 'SIMULATION MODE'} • Mudumalai-04 sector •{' '}
               {modelStatus?.model_status || 'LOCAL MODEL'} / {modelStatus?.validated_on_nilgiris ? 'VALIDATED' : 'NOT VALIDATED'}
             </div>
           </div>
@@ -235,7 +235,7 @@ export default function CommandPanel({
             className="terminal-textarea"
             value={smsText}
             onChange={(e) => onSmsTextChange(e.target.value)}
-            placeholder="FSI Fire Alert: Lat 11.4102, Lon 76.6950, Nilgiris North"
+            placeholder="FSI Fire Alert: Lat 11.6114, Lon 76.4752, Mudumalai Grassland Edge"
             spellCheck={false}
             aria-label="Raw FSI SMS text"
           />
@@ -271,7 +271,7 @@ export default function CommandPanel({
             )}
             <span>
               {smsResult.isValid ? (
-                <>Lat {smsResult.rawLat} / Lon {smsResult.rawLon} → Grid ({smsResult.x}, {smsResult.y}) • inside Doddabetta-04</>
+                <>Lat {smsResult.rawLat} / Lon {smsResult.rawLon} → Grid ({smsResult.x}, {smsResult.y}) • inside Mudumalai-04</>
               ) : (
                 <>Lat {smsResult.rawLat ?? '--'} / Lon {smsResult.rawLon ?? '--'} → rejected ({smsResult.reason === 'OUT_OF_SECTOR' ? 'outside sector' : 'invalid format'}) • no fallback cell</>
               )}

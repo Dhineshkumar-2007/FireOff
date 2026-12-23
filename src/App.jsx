@@ -34,29 +34,29 @@ import { triggerRangerAlert } from './utils/alerts.js';
 import { fireOffApi } from './services/fireOffApi.js';
 import { gridToFeatureRecords, predictionsToGrid } from './utils/featureRecords.js';
 
-const DEFAULT_SMS = 'FSI Fire Alert: Lat 11.4102, Lon 76.6950, Nilgiris North';
+const DEFAULT_SMS = 'FSI Fire Alert: Lat 11.6114, Lon 76.4752, Mudumalai Grassland Edge';
 const DEFAULT_FIRE_ORIGIN = { x: 20, y: 28 };
 const DEFAULT_RANGER_POS = { x: 20, y: 15 };
 const TRAP_ALERT_COOLDOWN_MS = 8000;
 
 const SMS_PRESETS = [
   {
-    id: 'chimney',
-    name: 'Canyon Chimney Ignition',
-    meta: 'Upper-middle ravine • steep flank entrapment risk',
-    text: 'FSI Fire Alert: Lat 11.4195, Lon 76.6950, Canyon Chimney Ignition, Nilgiris North',
+    id: 'grassland',
+    name: 'Mudumalai Grassland Edge',
+    meta: 'Sample FSI-style alert • central modelled grassland',
+    text: 'FSI Fire Alert: Lat 11.6114, Lon 76.4752, Mudumalai Grassland Edge',
   },
   {
-    id: 'ridge',
-    name: 'Eucalyptus Ridge Wind Surge',
-    meta: 'Western volatile flank • high ember spotting',
-    text: 'FSI Fire Alert: Lat 11.4150, Lon 76.6818, Eucalyptus Ridge Wind Surge, Nilgiris West',
+    id: 'eucalyptus',
+    name: 'Mudumalai Eucalyptus Ridge',
+    meta: 'Sample FSI-style alert • western volatile flank',
+    text: 'FSI Fire Alert: Lat 11.6200, Lon 76.4650, Mudumalai Eucalyptus Ridge',
   },
   {
     id: 'shola',
-    name: 'Shola Valley Edge',
-    meta: 'Eastern damp cloud-forest boundary • slow burn',
-    text: 'FSI Fire Alert: Lat 11.3995, Lon 76.7100, Shola Valley Edge, Nilgiris East',
+    name: 'Mudumalai Shola Valley',
+    meta: 'Sample FSI-style alert • eastern damp shola boundary',
+    text: 'FSI Fire Alert: Lat 11.6060, Lon 76.4850, Mudumalai Shola Valley',
   },
 ];
 
@@ -93,7 +93,7 @@ function alertText(level) {
 function smsRejectionMessage(parsed) {
   const reason =
     parsed?.reason === 'OUT_OF_SECTOR'
-      ? 'outside the 4 km Ooty sector'
+      ? 'outside the 4 km Mudumalai-04 sector'
       : 'invalid coordinates';
   return `FSI SMS rejected — ${reason} (no fallback fix applied)`;
 }
@@ -623,8 +623,8 @@ export default function App() {
     );
   }, [plan, showToast]);
 
-  // 1-click sample Ooty FSI alert for the Tactical Drawer.
-  const handleSampleOotyAlert = useCallback(() => {
+  // 1-click sample FSI alert for the Tactical Drawer.
+  const handleSampleMudumalaiAlert = useCallback(() => {
     const sample = SMS_PRESETS[0];
     setSmsText(sample.text);
     const parsed = parseFsiSms(sample.text);
@@ -640,7 +640,7 @@ export default function App() {
     setSquadPositions({});
     setOptimizerRunId((n) => n + 1);
     showToast(
-      `Sample Ooty alert loaded at (${parsed.x}, ${parsed.y}) — closed-loop planner re-running`,
+      `Sample Mudumalai alert loaded at (${parsed.x}, ${parsed.y}) — closed-loop planner re-running`,
       'info',
     );
   }, [showToast]);
@@ -982,7 +982,7 @@ export default function App() {
             smsText={smsText}
             onSmsTextChange={setSmsText}
             onTriggerSms={handleTriggerSms}
-            onSampleOotyAlert={handleSampleOotyAlert}
+            onSampleMudumalaiAlert={handleSampleMudumalaiAlert}
             lastSmsResult={lastSmsResult}
             minutes={minutes}
             onMinutesChange={setMinutes}
@@ -1097,7 +1097,7 @@ export default function App() {
                       className="terminal-textarea"
                       value={smsText}
                       onChange={(e) => setSmsText(e.target.value)}
-                      placeholder="FSI Fire Alert: Lat 11.4102, Lon 76.6950, Nilgiris North"
+                      placeholder="FSI Fire Alert: Lat 11.6114, Lon 76.4752, Mudumalai Grassland Edge"
                       spellCheck={false}
                       aria-label="Raw FSI SMS text"
                     />
@@ -1136,7 +1136,7 @@ export default function App() {
                       value={`${lastSmsResult.rawLat ?? '--'} / ${lastSmsResult.rawLon ?? '--'}`}
                       detail={
                         lastSmsResult.isValid
-                          ? 'Inside Doddabetta-04 bounding box'
+                          ? 'Inside Mudumalai-04 bounding box'
                           : `Rejected — ${lastSmsResult.reason === 'OUT_OF_SECTOR' ? 'outside the 4 km sector' : 'invalid format'}`
                       }
                       tone={lastSmsResult.isValid ? 'ok' : 'warn'}

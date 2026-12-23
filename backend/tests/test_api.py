@@ -22,7 +22,7 @@ def test_model_status_without_checkpoint():
 def test_prediction_api_rejects_without_model():
     response = client.post(
         "/api/prediction/occurrence",
-        json={"latitude": 11.41, "longitude": 76.695, "temperature_c": 30},
+        json={"latitude": 11.6114, "longitude": 76.4752, "temperature_c": 30},
     )
     assert response.status_code == 503
     assert "UNTRAINED_MODEL" in response.json()["detail"]
@@ -42,8 +42,8 @@ def test_prediction_api_with_demo_model(tmp_path, monkeypatch):
     response = client.post(
         "/api/prediction/occurrence",
         json={
-            "latitude": 11.41,
-            "longitude": 76.695,
+            "latitude": 11.6114,
+            "longitude": 76.4752,
             "temperature_c": 32,
             "relative_humidity": 30,
             "wind_speed_kmh": 20,

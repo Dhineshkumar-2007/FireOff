@@ -93,7 +93,7 @@ export function CommandBar({
         <div style={{ minWidth: 0 }}>
           <h1 className="brand-title">VanRakshak Edge // Mission 01: The Fireline</h1>
           <div className="brand-subtitle">
-            Sector: Doddabetta-04 • Ooty geo-mesh • 4km × 4km
+            Sector: Mudumalai-04 • Nilgiris forest • 4km × 4km
             {offlineCacheReady ? ' • EDGE PACKET CACHED' : ''}
           </div>
         </div>

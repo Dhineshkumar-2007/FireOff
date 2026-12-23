@@ -1,7 +1,8 @@
 /**
- * Real-world geo mapping for the 40x40 Nilgiri physics mesh.
- * Ooty / Doddabetta sector:
- *   Lat 11.3900..11.4300, Lon 76.6750..76.7150
+ * Canonical geographic mapping for the 40x40 Nilgiri physics mesh.
+ * Active sector: Mudumalai-04 (inside Mudumalai National Park, ~33 km NW
+ * of Ooty town; the sector does NOT cover Ooty town).
+ *   Lat 11.6010..11.6370, Lon 76.4564..76.4931 (~4 km x 4 km)
  *
  * Verified reference locations (approximate, for dashboard display):
  * - Udhagamandalam (Ooty): 11.4042, 76.6912
@@ -12,11 +13,19 @@
  * - Mudumalai: 11.6378, 76.6803
  */
 
-export const OOTY_BBOX = {
-  minLat: 11.39,
-  maxLat: 11.43,
-  minLon: 76.675,
-  maxLon: 76.715,
+export const SECTOR_BBOX = {
+  minLat: 11.601,
+  maxLat: 11.637,
+  minLon: 76.4564,
+  maxLon: 76.4931,
+};
+
+export const SECTOR_META = {
+  id: 'Mudumalai-04',
+  name: 'Mudumalai-04',
+  area: 'Mudumalai National Park, Nilgiris, Tamil Nadu',
+  description: 'Forested 4 km x 4 km sector inside Mudumalai National Park, ~33 km NW of Ooty town',
+  bbox: SECTOR_BBOX,
 };
 
 export const GRID_SIZE = 40;
@@ -28,7 +37,7 @@ export const NILGIRIS_TOWNS = {
   coonoor: { lat: 11.3408, lon: 76.7185 },
   kotagiri: { lat: 11.3813, lon: 76.7874 },
   gudalur: { lat: 11.4736, lon: 76.7978 },
-  pykara: { lat: 11.3703, lon: 76.7050 },
+  pykara: { lat: 11.3703, lon: 76.705 },
   mudumalai: { lat: 11.6378, lon: 76.6803 },
 };
 
@@ -36,17 +45,17 @@ export const NILGIRIS_TOWNS = {
 export const NILGIRIS_DISTRICT_BOUNDARY = [
   // Boundary points forming the Nilgiris district polygon
   // These are approximate administrative boundary vertices
-  [11.05, 76.40],
+  [11.05, 76.4],
   [11.05, 76.85],
   [11.65, 76.85],
-  [11.65, 76.40],
-  [11.05, 76.40],
+  [11.65, 76.4],
+  [11.05, 76.4],
 ];
 
-const LAT_SPAN = OOTY_BBOX.maxLat - OOTY_BBOX.minLat;
-const LON_SPAN = OOTY_BBOX.maxLon - OOTY_BBOX.minLon;
+const LAT_SPAN = SECTOR_BBOX.maxLat - SECTOR_BBOX.minLat;
+const LON_SPAN = SECTOR_BBOX.maxLon - SECTOR_BBOX.minLon;
 const METERS_PER_DEG_LAT = 111132;
-const METERS_PER_DEG_LON = 111320 * Math.cos((11.41 * Math.PI) / 180);
+const METERS_PER_DEG_LON = 111320 * Math.cos((11.619 * Math.PI) / 180);
 
 export function clamp(n, min, max) {
   return Math.max(min, Math.min(max, n));
@@ -54,8 +63,8 @@ export function clamp(n, min, max) {
 
 export function latLonToGrid(lat, lon, size = GRID_SIZE) {
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
-  const lonT = (lon - OOTY_BBOX.minLon) / LON_SPAN;
-  const latT = (OOTY_BBOX.maxLat - lat) / LAT_SPAN;
+  const lonT = (lon - SECTOR_BBOX.minLon) / LON_SPAN;
+  const latT = (SECTOR_BBOX.maxLat - lat) / LAT_SPAN;
   if (lonT < 0 || lonT > 1 || latT < 0 || latT > 1) return null;
   return {
     x: clamp(Math.floor(lonT * size), 0, size - 1),
@@ -67,8 +76,8 @@ export function gridToLatLon(x, y, size = GRID_SIZE) {
   const lonT = (clamp(x, 0, size - 1) + 0.5) / size;
   const latT = 1 - (clamp(y, 0, size - 1) + 0.5) / size;
   return [
-    OOTY_BBOX.minLat + latT * LAT_SPAN,
-    OOTY_BBOX.minLon + lonT * LON_SPAN,
+    SECTOR_BBOX.minLat + latT * LAT_SPAN,
+    SECTOR_BBOX.minLon + lonT * LON_SPAN,
   ];
 }
 
@@ -88,15 +97,15 @@ export function pathToLatLngs(path = []) {
 
 export function geoBounds() {
   return [
-    [OOTY_BBOX.minLat, OOTY_BBOX.minLon],
-    [OOTY_BBOX.maxLat, OOTY_BBOX.maxLon],
+    [SECTOR_BBOX.minLat, SECTOR_BBOX.minLon],
+    [SECTOR_BBOX.maxLat, SECTOR_BBOX.maxLon],
   ];
 }
 
 export function geoCenter() {
   return [
-    (OOTY_BBOX.minLat + OOTY_BBOX.maxLat) / 2,
-    (OOTY_BBOX.minLon + OOTY_BBOX.maxLon) / 2,
+    (SECTOR_BBOX.minLat + SECTOR_BBOX.maxLat) / 2,
+    (SECTOR_BBOX.minLon + SECTOR_BBOX.maxLon) / 2,
   ];
 }
 
@@ -163,13 +172,14 @@ export function gridDistanceMeters(a, b, size = GRID_SIZE) {
 
 export function metersBetweenAdjacentCells(size = GRID_SIZE) {
   return {
-    lat: LAT_SPAN / size * METERS_PER_DEG_LAT,
-    lon: LON_SPAN / size * METERS_PER_DEG_LON,
+    lat: (LAT_SPAN / size) * METERS_PER_DEG_LAT,
+    lon: (LON_SPAN / size) * METERS_PER_DEG_LON,
   };
 }
 
 export default {
-  OOTY_BBOX,
+  SECTOR_BBOX,
+  SECTOR_META,
   GRID_SIZE,
   CELL_SIZE_M,
   latLonToGrid,

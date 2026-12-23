@@ -96,18 +96,32 @@ for (const k of requiredKeys) {
 }
 assert(sample.x === 20 && sample.y === 10, 'cell coordinates should match position');
 
-// Terrain sanity checks
+// Terrain sanity checks (real NASA SRTM 1-arcsecond elevation, N11E076).
+// Sector Mudumalai-04: elevations span 935.0 m .. 1160.5 m.
 const valley = baseGrid[39][10];
 const ridge = baseGrid[0][10];
-assert(ridge.elevation > valley.elevation, 'ridge should be higher than valley');
-assert(Math.abs(valley.elevation - 1900) < 40, `valley elevation near 1900, got ${valley.elevation}`);
-assert(Math.abs(ridge.elevation - 2350) < 40, `ridge elevation near 2350, got ${ridge.elevation}`);
+assert(ridge.elevation > valley.elevation, 'northern ridge should be higher than southern valley');
+assert(Math.abs(valley.elevation - 1034.2) < 0.2, `southern valley elevation ~1034.2 m, got ${valley.elevation}`);
+assert(Math.abs(ridge.elevation - 1156.6) < 0.2, `northern ridge elevation ~1156.6 m, got ${ridge.elevation}`);
 
-// Canyon check (centerline should be lower than flank at same row)
-const canyonCenter = baseGrid[14][20];
-const canyonFlank = baseGrid[14][16];
-assert(canyonFlank.elevation - canyonCenter.elevation > 20, `canyon should be carved (flank ${canyonFlank.elevation} vs center ${canyonCenter.elevation})`);
-assert(canyonFlank.slopeDeg > 10, `canyon wall should be steep, got ${canyonFlank.slopeDeg} deg`);
+let minElevation = Infinity;
+let maxElevation = -Infinity;
+let maxSlopeDeg = 0;
+let steepCells = 0;
+for (const row of baseGrid) {
+  for (const cell of row) {
+    if (cell.elevation < minElevation) minElevation = cell.elevation;
+    if (cell.elevation > maxElevation) maxElevation = cell.elevation;
+    if (cell.slopeDeg > maxSlopeDeg) maxSlopeDeg = cell.slopeDeg;
+    if (cell.slopeDeg > 18) steepCells += 1;
+  }
+}
+assert(minElevation === 935, `minimum SRTM elevation should be 935 m, got ${minElevation}`);
+assert(maxElevation === 1160.5, `maximum SRTM elevation should be 1160.5 m, got ${maxElevation}`);
+assert(Math.abs(maxSlopeDeg - 22.78) < 0.01, `max slope should be 22.78 deg, got ${maxSlopeDeg}`);
+assert(steepCells === 19, `expected 19 cells over 18 deg slope, got ${steepCells}`);
+const steepestCell = baseGrid[37][5];
+assert(Math.abs(steepestCell.slopeDeg - 22.78) < 0.01, `steepest cell (5,37) slope ~22.78 deg, got ${steepestCell.slopeDeg}`);
 
 // Fuel checks
 assert(baseGrid[20][5].fuel === 'eucalyptus', 'western flank should be eucalyptus');
@@ -120,11 +134,11 @@ assert(streamCell.fuel === 'water', `diagonal stream cell (29,10) should be wate
 assert(baseGrid[37][4].fuel === 'safe_exit', 'safe exit at (4,37)');
 assert(baseGrid[37][35].fuel === 'safe_exit', 'safe exit at (35,37)');
 
-console.log('=== Nilgiri Grid Sanity ===');
+console.log('=== Mudumalai-04 Grid Sanity ===');
 console.log(`Grid: ${GRID_SIZE}x${GRID_SIZE}`);
 console.log(`Valley (10,39) elev: ${valley.elevation}m | Ridge (10,0) elev: ${ridge.elevation}m`);
-console.log(`Canyon center (20,14) elev: ${canyonCenter.elevation}m slope: ${canyonCenter.slopeDeg}deg`);
-console.log(`Canyon flank  (16,14) elev: ${canyonFlank.elevation}m slope: ${canyonFlank.slopeDeg}deg`);
+console.log(`Elevation range: ${minElevation}m..${maxElevation}m | max slope: ${maxSlopeDeg}deg | steep cells (>18deg): ${steepCells}`);
+console.log(`Modelled fuel cells: water=${baseGrid.flat().filter((c) => c.fuel === 'water').length} safe_exit=${baseGrid.flat().filter((c) => c.fuel === 'safe_exit').length}`);
 console.log('');
 
 // Simulation: origin in lower ravine area so upslope wind (N, 0deg) pushes fire up the chimney.

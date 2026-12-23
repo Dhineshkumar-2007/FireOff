@@ -32,11 +32,15 @@ def _coordinates(item: Any) -> tuple[float | None, float | None]:
     if lat is not None and lon is not None:
         return lat, lon
     if item.cell_x is not None and item.cell_y is not None:
-        lat_span = 11.43 - 11.39
-        lon_span = 76.715 - 76.675
+        from ..config import settings
+
+        bbox = settings.sector_bbox
+        grid_size = float(settings.grid_size)
+        lat_span = bbox["max_lat"] - bbox["min_lat"]
+        lon_span = bbox["max_lon"] - bbox["min_lon"]
         return (
-            11.43 - (item.cell_y + 0.5) * (lat_span / 40.0),
-            76.675 + (item.cell_x + 0.5) * (lon_span / 40.0),
+            bbox["max_lat"] - (item.cell_y + 0.5) * (lat_span / grid_size),
+            bbox["min_lon"] + (item.cell_x + 0.5) * (lon_span / grid_size),
         )
     return None, None
 

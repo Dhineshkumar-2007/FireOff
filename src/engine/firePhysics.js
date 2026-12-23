@@ -126,7 +126,7 @@ function arrivalEnvelope(originCell, cell, windDeg, windSpeed, minutes) {
 function buildArrivalGrid(baseGrid, origin, windDeg, windSpeed, minutes) {
   const size = baseGrid.length;
   const originCell = baseGrid[origin.y][origin.x];
-  const horizon = Math.max(minutes, 60) * 1.25;
+  const horizon = Math.max(minutes + 120, 180);
   const grid = Array.from({ length: size }, () => Array(size).fill(null));
 
   for (let y = 0; y < size; y++) {

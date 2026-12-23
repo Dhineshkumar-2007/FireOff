@@ -3,7 +3,7 @@
  *
  * A lightweight MLP runs entirely in the browser via TensorFlow.js. It predicts
  * burnProbability and emberSpotProbability from terrain/weather features for the
- * full 40x40 Ooty digital twin in one batched tensor pass.
+ * full 40x40 Mudumalai-04 digital twin in one batched tensor pass.
  *
  * Closed-loop additions:
  *   - Uncertainty map (`uncertainty` grid) grows in dense fog/smoke sectors

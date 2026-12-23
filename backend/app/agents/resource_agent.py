@@ -78,8 +78,8 @@ def allocate_resources(
         tasks.append(
             Task(
                 id="monitor-only",
-                latitude=11.41,
-                longitude=76.695,
+                latitude=11.6114,
+                longitude=76.4752,
                 priority=1,
                 required_capacity=1,
                 route_status="UNKNOWN",

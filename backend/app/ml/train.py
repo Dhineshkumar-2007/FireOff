@@ -85,8 +85,8 @@ def generate_demo_dataset(path: Path, rows: int = 600, seed: int = 42) -> Path:
 
     base_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
     for index in range(rows):
-        lat_cell = 11.3905 + (index % 24) * 0.0015
-        lon_cell = 76.6705 + ((index // 24) % 24) * 0.0015
+        lat_cell = 11.6018 + (index % 24) * 0.0014
+        lon_cell = 76.4572 + ((index // 24) % 24) * 0.0014
         temperature = float(rng.normal(28, 4))
         humidity = float(np.clip(rng.normal(48, 15), 8, 98))
         wind = float(np.clip(rng.normal(14, 7), 0, 55))
@@ -95,7 +95,7 @@ def generate_demo_dataset(path: Path, rows: int = 600, seed: int = 42) -> Path:
         slope = float(np.clip(rng.gamma(2.0, 4.5), 0, 45))
         cover = str(rng.choice(land_covers, p=[0.34, 0.3, 0.16, 0.12, 0.08]))
         dryness = float(np.clip(rng.beta(2, 2) + (0.12 if cover == "eucalyptus" else 0), 0, 1))
-        elevation = float(rng.normal(2150, 180))
+        elevation = float(np.clip(rng.normal(1030, 48), 900, 1210))
         history = float(rng.exponential(0.8))
         previous_fire = float(rng.binomial(1, 0.12))
         distance = float(rng.exponential(1800))

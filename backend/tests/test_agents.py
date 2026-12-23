@@ -19,8 +19,8 @@ def test_workflow_uses_structured_evidence_and_human_gate():
             occurrence_predictions=[
                 {
                     "cell_id": "a",
-                    "latitude": 11.41,
-                    "longitude": 76.695,
+                    "latitude": 11.6114,
+                    "longitude": 76.4752,
                     "probability": 0.9,
                     "risk_category": "CRITICAL",
                 }
@@ -28,8 +28,8 @@ def test_workflow_uses_structured_evidence_and_human_gate():
             incidents=[
                 {
                     "incident_id": "VIIRS-1",
-                    "latitude": 11.4101,
-                    "longitude": 76.6951,
+                    "latitude": 11.6115,
+                    "longitude": 76.4753,
                     "source": "VIIRS",
                     "observed_at": "2024-01-01T00:00:00Z",
                     "route_status": "SAFE",
@@ -39,8 +39,8 @@ def test_workflow_uses_structured_evidence_and_human_gate():
             teams=[
                 {
                     "id": "alpha",
-                    "latitude": 11.409,
-                    "longitude": 76.694,
+                    "latitude": 11.6100,
+                    "longitude": 76.4740,
                     "capacity": 4,
                     "speed_kmh": 15,
                     "available": True,

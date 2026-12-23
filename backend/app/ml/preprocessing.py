@@ -8,6 +8,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..config import settings
+
 FEATURE_COLUMNS: list[str] = [
     "temperature_c",
     "relative_humidity",
@@ -143,9 +145,18 @@ def prepare_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series | None,
     )
     df["land_cover_code"] = land_cover.map(LAND_COVER_CODES).fillna(LAND_COVER_CODES["other"])
 
-    # Stable spatial cell IDs for leakage-aware splitting.
-    lat_cell = np.floor((df["latitude"] - 11.39) / 0.001).astype(int)
-    lon_cell = np.floor((df["longitude"] - 76.67) / 0.001).astype(int)
+    # Stable spatial cell IDs for leakage-aware splitting. Uses the same
+    # canonical Mudumalai-04 sector mapping as the frontend.
+    bbox = settings.sector_bbox
+    grid_size = float(settings.grid_size)
+    lat_span = bbox["max_lat"] - bbox["min_lat"]
+    lon_span = bbox["max_lon"] - bbox["min_lon"]
+    lat_cell = np.floor((bbox["max_lat"] - df["latitude"]) / lat_span * grid_size).clip(
+        0, grid_size - 1
+    ).astype(int)
+    lon_cell = np.floor((df["longitude"] - bbox["min_lon"]) / lon_span * grid_size).clip(
+        0, grid_size - 1
+    ).astype(int)
     df["cell_id"] = [f"{lat}:{lon}" for lat, lon in zip(lat_cell, lon_cell)]
 
     target = None

@@ -268,10 +268,10 @@ test('alert helper never turns UNKNOWN/missing level into SAFE', () => {
 // --- SMS validation and unified coordinate mapping ---
 test('SMS parser uses the canonical geoMapper coordinate function', () => {
   const points = [
-    'FSI Fire Alert: Lat 11.4102, Lon 76.6950, Nilgiris North',
-    'Lat: 11.3901 Lon: 76.6751',
-    'Latitude=11.4299, Longitude=76.7149',
-    'FSI Fire Alert: Lat 11.4207, Lon 76.6973, Nilgiris North',
+    'FSI Fire Alert: Lat 11.6114, Lon 76.4752, Mudumalai North',
+    'Lat: 11.6015 Lon: 76.4569',
+    'Latitude=11.6365, Longitude=76.4928',
+    'FSI Fire Alert: Lat 11.6204, Lon 76.4844, Mudumalai North',
   ];
   for (const text of points) {
     const parsed = sms.parseFsiSms(text);
@@ -302,8 +302,9 @@ test('SMS parser rejects malformed coordinates without fallback cell', () => {
 test('SMS parser rejects out-of-sector coordinates without fallback cell', () => {
   for (const text of [
     'FSI Fire Alert: Lat 11.5000, Lon 76.9000, Outside',
-    'FSI Fire Alert: Lat 11.3880, Lon 76.6950, Just Outside West',
-    'FSI Fire Alert: Lat 11.4100, Lon 76.7200, Just Outside East',
+    'FSI Fire Alert: Lat 11.6000, Lon 76.4750, Just Outside South',
+    'FSI Fire Alert: Lat 11.6190, Lon 76.4932, Just Outside East',
+    'FSI Fire Alert: Lat 11.4102, Lon 76.6950, Ooty town is outside the Mudumalai-04 sector',
   ]) {
     const parsed = sms.parseFsiSms(text);
     assert(parsed.isValid === false, `should be out-of-sector: ${text}`);
@@ -312,10 +313,10 @@ test('SMS parser rejects out-of-sector coordinates without fallback cell', () =>
 });
 
 test('SMS parser boundary coordinates map inside the grid', () => {
-  const sw = sms.parseFsiSms('Lat: 11.39 Lon: 76.675');
+  const sw = sms.parseFsiSms('Lat: 11.601 Lon: 76.4564');
   assert(sw.isValid === true, 'south-west corner should be valid');
   assert(sw.x === 0 && sw.y === 39, `SW corner got (${sw.x},${sw.y})`);
-  const ne = sms.parseFsiSms('Lat: 11.43 Lon: 76.715');
+  const ne = sms.parseFsiSms('Lat: 11.637 Lon: 76.4931');
   assert(ne.isValid === true, 'north-east corner should be valid');
   assert(ne.x === 39 && ne.y === 0, `NE corner got (${ne.x},${ne.y})`);
 });

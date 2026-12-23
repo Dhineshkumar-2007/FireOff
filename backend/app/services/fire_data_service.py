@@ -39,8 +39,8 @@ def _parse_time(value: Any) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def _in_nilgiris(latitude: float, longitude: float) -> bool:
-    bbox = settings.nilgiris_bbox
+def _in_sector(latitude: float, longitude: float) -> bool:
+    bbox = settings.sector_bbox
     return (
         bbox["min_lat"] <= latitude <= bbox["max_lat"]
         and bbox["min_lon"] <= longitude <= bbox["max_lon"]
@@ -69,8 +69,8 @@ def normalise_detection(payload: dict[str, Any], source: str) -> Incident:
         raise ValueError("non-finite detection coordinates")
     if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
         raise ValueError("coordinates outside valid geographic range")
-    if not _in_nilgiris(latitude, longitude):
-        raise ValueError("detection outside Nilgiris area of interest")
+    if not _in_sector(latitude, longitude):
+        raise ValueError(f"detection outside {settings.sector_name} area of interest")
 
     confidence = payload.get("detection_confidence") or payload.get("confidence")
     if confidence is not None:
