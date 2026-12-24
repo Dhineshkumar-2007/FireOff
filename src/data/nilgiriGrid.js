@@ -45,10 +45,8 @@ function fuelForCell(x, y, size) {
     fuel = 'grassland';
   }
 
-  // Modelled drainage line acting as a natural firebreak.
-  if (Math.abs(x - (size - 1 - y)) <= 1) {
-    fuel = 'water';
-  }
+  // No synthetic watercourse is inserted. Hydrography must come from a
+  // verified water dataset before it is represented as a natural firebreak.
 
   // Modelled road access / safe exit points.
   if ((x === 4 && y === 37) || (x === 35 && y === 37)) {

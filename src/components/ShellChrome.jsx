@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  BrainCircuit,
   ChevronDown,
   ChevronUp,
   Cloud,
@@ -122,7 +123,7 @@ export function TopBar({
   return (
     <header className="vn-topbar">
       <div className="vn-brand">
-        <div className="vn-brand__title">VanRakshak Edge — Mudumalai-04</div>
+        <div className="vn-brand__title">Fire OFF — Mudumalai-04</div>
         <div className={`vn-brand__status ${effectiveOnline ? '' : 'vn-brand__status--offline'}`}>
           <span className="vn-brand__dot" aria-hidden="true" />
           {effectiveOnline ? 'Online' : fogMode ? 'Fog / Comms Blackout' : 'Offline'}
@@ -200,6 +201,12 @@ export function IconRail({ activeTab, view, onNavigate, onOpenTools }) {
       label: 'Tactical Map',
       icon: MapIcon,
       active: view === 'twin' && activeTab === 'tactical',
+    },
+    {
+      id: 'forecast',
+      label: 'Fire Occurrence Prediction',
+      icon: BrainCircuit,
+      active: view === 'twin' && activeTab === 'forecast',
     },
     {
       id: 'incidents',
@@ -699,36 +706,37 @@ export function ToolsDrawer({
           <div className="vn-tools__label">Resources</div>
           <label className="vn-slider">
             <span className="vn-slider__head">
-              <span>Ground Squads</span>
-              <strong>{squadCount} / 4</strong>
+              <span>Field units to deploy</span>
+              <strong>{squadCount}</strong>
             </span>
             <input
-              type="range"
-              min={1}
-              max={4}
+              className="unit-count-input"
+              type="number"
+              min={0}
               step={1}
               value={squadCount}
-              onChange={(e) => onSquadCountChange(Number(e.target.value))}
-              aria-label="Ground squads"
+              onChange={(e) => onSquadCountChange(e.target.value)}
+              aria-label="Field units to deploy"
             />
           </label>
           <label className="vn-slider">
             <span className="vn-slider__head">
-              <span>Water Tankers</span>
-              <strong>{tankerCount} / 3</strong>
+              <span>Water tankers to deploy</span>
+              <strong>{tankerCount}</strong>
             </span>
             <input
-              type="range"
-              min={1}
-              max={3}
+              className="unit-count-input"
+              type="number"
+              min={0}
               step={1}
               value={tankerCount}
-              onChange={(e) => onTankerCountChange(Number(e.target.value))}
-              aria-label="Water tankers"
+              onChange={(e) => onTankerCountChange(e.target.value)}
+              aria-label="Water tankers to deploy"
             />
           </label>
+          <div className="section-kicker">Units stay out of the scenario until deployed; tanker count uses available staging nodes.</div>
           <button type="button" className="btn btn--primary btn--block" onClick={onRunOptimizer}>
-            Re-Run AI Optimizer
+            Deploy Units to Simulation
           </button>
         </section>
 

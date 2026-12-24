@@ -555,6 +555,27 @@ canvas:focus-visible {
   font-weight: 800;
 }
 
+.unit-count-input {
+  width: 100%;
+  min-height: 36px;
+  margin-top: 7px;
+  padding: 7px 10px;
+  border: 1px solid var(--panel-border-strong);
+  border-radius: 8px;
+  background: var(--bg-soft);
+  color: var(--text-bright);
+  font: inherit;
+}
+
+.unit-count-input:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+.deployment-control-note {
+  margin: 12px 0 8px;
+}
+
 input[type="range"] {
   width: 100%;
   margin: 7px 0 0;
@@ -3738,7 +3759,7 @@ input[type="range"] {
 }
 
 /* ============================================================
-   TACTICAL SHELL REDESIGN — VanRakshak Edge (plan.webp)
+   TACTICAL SHELL REDESIGN — Fire OFF (plan.webp)
    Top bar · icon rail · full-bleed map · incident inspector · status strip
    ============================================================ */
 
@@ -4619,6 +4640,15 @@ input[type="range"] {
   border-color: rgba(134, 239, 172, 0.4);
 }
 
+.vr-map-chip--terrain {
+  color: #bae6fd;
+  border-color: rgba(125, 211, 252, 0.36);
+}
+
+.vr-map-mode--view {
+  flex: 0 0 auto;
+}
+
 .vr-map-mode {
   display: flex;
   gap: 2px;
@@ -4699,12 +4729,26 @@ input[type="range"] {
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
+  max-width: calc(100% - 32px);
 }
 
 .vr-map-controls__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.vr-map-controls--compact {
+  left: 12px;
+  bottom: 12px;
+  max-width: calc(100% - 24px);
+}
+
+.vr-map-controls--compact .vr-map-legend {
+  position: static;
+  max-width: min(440px, calc(100vw - 32px));
+  pointer-events: auto;
 }
 
 .vr-map-btn {
@@ -4826,6 +4870,191 @@ input[type="range"] {
   letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+
+/* MapLibre real-terrain base map + DOM markers */
+.vr-maplibre-map {
+  position: relative;
+  overflow: hidden;
+}
+
+.vr-maplibre-map .maplibregl-canvas {
+  outline: none;
+}
+
+.vr-maplibre-map .maplibregl-canvas-container {
+  cursor: grab;
+}
+
+.vr-maplibre-map .maplibregl-canvas-container:active {
+  cursor: grabbing;
+}
+
+.vr-marker {
+  position: relative;
+  width: 0;
+  height: 0;
+  font-family: inherit;
+  pointer-events: none;
+}
+
+.vr-marker__dot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border: 2px solid rgba(248, 250, 252, 0.94);
+  border-radius: 999px;
+  background: var(--vr-marker-color, #f8fafc);
+  box-shadow: 0 0 0 2px rgba(2, 6, 23, 0.62), 0 3px 9px rgba(0, 0, 0, 0.52);
+  transform: translate(-50%, -50%);
+}
+
+.vr-marker--squad .vr-marker__dot {
+  width: 14px;
+  height: 14px;
+}
+
+.vr-marker--squad.is-active .vr-marker__dot {
+  width: 18px;
+  height: 18px;
+  border-color: #fff7ed;
+  box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.58), 0 0 14px rgba(249, 115, 22, 0.74);
+}
+
+.vr-marker--tanker .vr-marker__dot {
+  width: 11px;
+  height: 11px;
+  border-color: #dbeafe;
+}
+
+.vr-marker--drone .vr-marker__dot {
+  width: 10px;
+  height: 10px;
+  border-color: #fdf4ff;
+}
+
+.vr-marker--incident .vr-marker__dot {
+  width: 14px;
+  height: 14px;
+  border-color: #fee2e2;
+}
+
+.vr-marker--fire-origin .vr-marker__dot {
+  width: 13px;
+  height: 13px;
+  border-color: #fed7aa;
+}
+
+.vr-marker--breakout .vr-marker__dot {
+  width: 12px;
+  height: 12px;
+  border-color: #fef08a;
+  box-shadow: 0 0 0 2px rgba(2, 6, 23, 0.7), 0 0 13px rgba(250, 204, 21, 0.8);
+}
+
+.vr-marker--ranger .vr-marker__dot {
+  width: 14px;
+  height: 14px;
+  border-color: #dbeafe;
+  box-shadow: 0 0 0 2px rgba(2, 6, 23, 0.68), 0 0 0 5px rgba(59, 130, 246, 0.26),
+    0 0 16px rgba(59, 130, 246, 0.7);
+}
+
+.vr-marker--fireline-point .vr-marker__dot {
+  width: 8px;
+  height: 8px;
+  border-color: #fecaca;
+}
+
+.vr-marker__label {
+  position: absolute;
+  left: 13px;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 6px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 4px;
+  background: rgba(2, 6, 23, 0.72);
+  color: #f8fafc;
+  line-height: 1.12;
+  white-space: nowrap;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  transform: translateY(-50%);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.vr-marker__label strong {
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.vr-marker__label small {
+  color: #a8b6c8;
+  font-size: 0.5rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.vr-marker--label-left .vr-marker__label {
+  left: auto;
+  right: 13px;
+  align-items: flex-end;
+  text-align: right;
+}
+
+.vr-marker--fireline-label .vr-marker__label {
+  left: 0;
+  top: 0;
+  align-items: center;
+  padding: 6px 10px;
+  border-color: rgba(248, 113, 113, 0.62);
+  background: rgba(64, 12, 16, 0.84);
+  color: #fecaca;
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-align: center;
+  text-transform: uppercase;
+  transform: translate(-50%, -50%);
+}
+
+.vr-marker--fireline-label .vr-marker__label strong {
+  font-size: 0.62rem;
+}
+
+.vr-marker--fireline-label .vr-marker__label small {
+  color: #fca5a5;
+}
+
+.vr-map-attribution {
+  position: absolute;
+  z-index: 630;
+  left: 50%;
+  bottom: 6px;
+  max-width: calc(100% - 32px);
+  padding: 2px 6px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: rgba(2, 6, 23, 0.58);
+  color: rgba(226, 232, 240, 0.74);
+  font-size: 0.5rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
 
 .leaflet-tooltip.vr-unit-label {

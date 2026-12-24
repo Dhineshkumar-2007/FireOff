@@ -16,7 +16,7 @@
  * Output remains compatible with the existing CommandPanel / Packet / HUD.
  */
 
-import { findSafeRoute } from '../engine/safeRouter.js';
+import { findSafeRoute, findWalkablePath } from '../engine/safeRouter.js';
 import { gridDistanceMeters, gridToLatLon } from '../utils/geoMapper.js';
 
 export const SQUAD_ROSTER = [
@@ -215,16 +215,37 @@ function buildTankerPool(grid) {
 }
 
 function normaliseSquads(availableSquads) {
-  if (Array.isArray(availableSquads) && availableSquads.length) {
-    return availableSquads.slice(0, 4).map((squad, i) => ({ ...SQUAD_ROSTER[i % 4], ...squad }));
+  if (Array.isArray(availableSquads)) {
+    return availableSquads.map((squad, i) => {
+      const template = SQUAD_ROSTER[i % SQUAD_ROSTER.length];
+      const ordinal = i + 1;
+      return {
+        ...template,
+        ...squad,
+        id: squad?.id || (i < SQUAD_ROSTER.length ? template.id : `Field Unit ${ordinal}`),
+      };
+    });
   }
-  const count = clamp(Number(availableSquads) || 3, 1, 4);
-  return SQUAD_ROSTER.slice(0, count).map((squad) => ({ ...squad }));
+  const parsedCount = Number(availableSquads);
+  const count = Number.isFinite(parsedCount) ? Math.max(0, Math.floor(parsedCount)) : 0;
+  return Array.from({ length: count }, (_, i) => {
+    const template = SQUAD_ROSTER[i % SQUAD_ROSTER.length];
+    return {
+      ...template,
+      id: i < SQUAD_ROSTER.length ? template.id : `Field Unit ${i + 1}`,
+    };
+  });
 }
 
 function normaliseTankerCount(waterTankers, poolSize) {
-  if (Array.isArray(waterTankers)) return clamp(waterTankers.length, 1, 3);
-  return clamp(Number(waterTankers) || 2, 1, Math.min(3, Math.max(1, poolSize)));
+  const requested = Array.isArray(waterTankers)
+    ? waterTankers.length
+    : Math.max(0, Math.floor(Number(waterTankers) || 0));
+  return Math.min(requested, Math.max(0, poolSize));
+}
+
+function buildDeploymentPath(start, target, grid) {
+  return findWalkablePath(grid, start, target);
 }
 
 function uniqueCells(indices, pool) {
@@ -250,7 +271,8 @@ function randomGenome(ctx, rng) {
   }
 
   const tankers = [];
-  const tankerLength = 1 + Math.floor(rng() * ctx.tankerCount);
+  const tankerLimit = Math.min(ctx.tankerCount, ctx.tankerPool.length);
+  const tankerLength = tankerLimit > 0 ? 1 + Math.floor(rng() * tankerLimit) : 0;
   while (tankers.length < tankerLength) {
     const candidate = Math.floor(rng() * ctx.tankerPool.length);
     if (!tankers.includes(candidate)) tankers.push(candidate);
@@ -261,9 +283,12 @@ function randomGenome(ctx, rng) {
 
 function evaluateGenome(genome, ctx) {
   const lineCells = uniqueCells(genome.line, ctx.candidates).slice(0, MAX_FIRELINE_CELLS);
-  const tankerCells = uniqueCells(genome.tankers, ctx.tankerPool).slice(0, 3);
+  const tankerCells = uniqueCells(genome.tankers, ctx.tankerPool).slice(
+    0,
+    Math.min(ctx.tankerCount, ctx.tankerPool.length),
+  );
 
-  if (!lineCells.length || !tankerCells.length) {
+  if (!lineCells.length || (ctx.tankerCount > 0 && !tankerCells.length)) {
     return { loss: 1e6, objectives: [1e5, 1e5, 1e5, 1e5], lineCells, tankerCells, invalid: true };
   }
 
@@ -317,10 +342,12 @@ function evaluateGenome(genome, ctx) {
     const target = lineCells[(i + genome.sectorShift) % lineCells.length];
     crewSlopeRisk += target.cell.slopeDeg / 12;
     if (target.cell.isTrap) crewSlopeRisk += 6;
-    const nearest = Math.min(
-      ...tankerCells.map((t) => gridDistanceMeters(target, t, ctx.grid.length)),
-    );
-    waterSupplyDistance += nearest / 100;
+    if (tankerCells.length) {
+      const nearest = Math.min(
+        ...tankerCells.map((t) => gridDistanceMeters(target, t, ctx.grid.length)),
+      );
+      waterSupplyDistance += nearest / 100;
+    }
   });
 
   const objectives = [ecologicalBurned, cutEffort, crewSlopeRisk, waterSupplyDistance];
@@ -376,7 +403,7 @@ function crossover(a, b, rng, ctx) {
 
   return {
     line: [...new Set(line)].slice(0, MAX_FIRELINE_CELLS),
-    tankers: [...new Set(tankers)].slice(0, 3),
+    tankers: [...new Set(tankers)].slice(0, Math.min(ctx.tankerCount, ctx.tankerPool.length)),
     sectorShift: rng() > 0.5 ? a.sectorShift : b.sectorShift,
   };
 }
@@ -403,23 +430,8 @@ function mutate(genome, ctx, rng) {
   if (rng() < 0.2) next.sectorShift = Math.floor(rng() * Math.max(1, next.line.length));
 
   next.line = [...new Set(next.line)].slice(0, MAX_FIRELINE_CELLS);
-  next.tankers = [...new Set(next.tankers)].slice(0, 3);
+  next.tankers = [...new Set(next.tankers)].slice(0, Math.min(ctx.tankerCount, ctx.tankerPool.length));
   return next;
-}
-
-function buildDeploymentPath(start, target, grid) {
-  const size = grid.length;
-  const steps = Math.max(Math.abs(target.x - start.x), Math.abs(target.y - start.y));
-  if (steps === 0) return [[start.x, start.y]];
-  const path = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    path.push([
-      clamp(Math.round(start.x + (target.x - start.x) * t), 0, size - 1),
-      clamp(Math.round(start.y + (target.y - start.y) * t), 0, size - 1),
-    ]);
-  }
-  return path;
 }
 
 function nearestSupply(grid, position, tankers) {
@@ -458,7 +470,16 @@ function escapeStatusFor(level) {
   return 'UNVERIFIED';
 }
 
-function assignmentFromCandidate({ squad, candidate, grid, origin, tankers, index, routeOptions = {} }) {
+function assignmentFromCandidate({
+  squad,
+  candidate,
+  grid,
+  origin,
+  deploymentOrigin = origin,
+  tankers,
+  index,
+  routeOptions = {},
+}) {
   const position = { x: candidate.x, y: candidate.y };
   const route = findSafeRoute(grid, position, routeOptions);
   const supply = nearestSupply(grid, position, tankers);
@@ -466,13 +487,15 @@ function assignmentFromCandidate({ squad, candidate, grid, origin, tankers, inde
   return {
     squadId: squad.id,
     task: squad.role,
-    sector: SECTORS[index % SECTORS.length],
+    sector: index < SECTORS.length
+      ? SECTORS[index]
+      : `${SECTORS[index % SECTORS.length]}-${Math.floor(index / SECTORS.length) + 1}`,
     crew: squad.crew ?? 4,
     equipment: squad.equipment ?? [],
     position,
     positionLatLon: gridToLatLon(position.x, position.y, grid.length),
     targetCell: cellAt(grid, position.x, position.y),
-    deploymentPath: buildDeploymentPath(origin, position, grid),
+    deploymentPath: candidate.deploymentPath ?? buildDeploymentPath(deploymentOrigin, position, grid),
     escapeRoute: route.path,
     safeEscapeRoute: route.path,
     escapeTargetType: route.targetType,
@@ -567,6 +590,7 @@ function assignSquads({
   fireline,
   squads,
   origin,
+  deploymentOrigin = origin,
   tankers,
   hazardArrivalGrid = null,
   uncertaintyGrid = null,
@@ -576,18 +600,29 @@ function assignSquads({
   const used = [];
 
   return squads.map((squad, index) => {
-    const options = (pools[index % pools.length] || fireline)
-      .map((item) => ({ ...item, position: { x: item.x, y: item.y } }))
-      .slice(0, 80);
-
-    const chosen =
-      options.find(
-        (option) =>
-          used.every((p) => chebyshev(p, option.position) >= 3) &&
-          findSafeRoute(grid, option.position, routeOptions).alertLevel !== 'TRAP',
-      ) ||
-      options.find((option) => used.every((p) => chebyshev(p, option.position) >= 2)) ||
-      options[0] || { x: clamp(origin.x - 4, 0, grid.length - 1), y: clamp(origin.y - 4, 0, grid.length - 1), cell: cellAt(grid, origin.x - 4, origin.y - 4) };
+    const candidates = (pools[index % pools.length] || fireline).slice(0, 80);
+    let chosen = null;
+    let relaxedChoice = null;
+    for (const item of candidates) {
+      const position = { x: item.x, y: item.y };
+      if (!used.every((placed) => chebyshev(placed, position) >= 2)) continue;
+      const deploymentPath = buildDeploymentPath(deploymentOrigin, position, grid);
+      if (!deploymentPath.length) continue;
+      const option = { ...item, position, deploymentPath };
+      if (!relaxedChoice) relaxedChoice = option;
+      if (
+        used.every((placed) => chebyshev(placed, position) >= 3) &&
+        findSafeRoute(grid, position, routeOptions).alertLevel !== 'TRAP'
+      ) {
+        chosen = option;
+        break;
+      }
+    }
+    chosen ||= relaxedChoice || {
+      x: clamp(origin.x - 4, 0, grid.length - 1),
+      y: clamp(origin.y - 4, 0, grid.length - 1),
+      cell: cellAt(grid, origin.x - 4, origin.y - 4),
+    };
 
     const position = chosen.position || { x: chosen.x, y: chosen.y };
     used.push(position);
@@ -596,6 +631,7 @@ function assignSquads({
       candidate: chosen,
       grid,
       origin,
+      deploymentOrigin,
       tankers,
       index,
       routeOptions: { ...routeOptions, hazardArrivalGrid },
@@ -618,6 +654,7 @@ export function runAiOptimizer(grid, fireHeatmap, availableSquads, waterTankers,
   if (!Array.isArray(grid) || !grid.length) throw new Error('runAiOptimizer expects a populated grid');
 
   const origin = options.fireOrigin || inferOrigin(fireHeatmap, grid);
+  const deploymentOrigin = options.deploymentOrigin || origin;
   const squads = normaliseSquads(availableSquads);
   const tankerPool = buildTankerPool(grid);
   const tankerCount = normaliseTankerCount(waterTankers, tankerPool.length);
@@ -692,7 +729,7 @@ export function runAiOptimizer(grid, fireHeatmap, availableSquads, waterTankers,
     }))
     .sort((a, b) => a.x - b.x || a.y - b.y);
 
-  const tankers = bestEver.tankerCells.slice(0, 3).map((item, i) => ({
+  const tankers = bestEver.tankerCells.slice(0, tankerCount).map((item, i) => ({
     id: `tanker-${i + 1}`,
     name: `${item.cell?.name || (item.cell?.fuel === 'safe_exit' ? 'Safe Exit Ramp' : 'Road Access Node')} · Tanker ${i + 1}`,
     x: item.x,
@@ -709,6 +746,7 @@ export function runAiOptimizer(grid, fireHeatmap, availableSquads, waterTankers,
     fireline,
     squads,
     origin,
+    deploymentOrigin,
     tankers,
     hazardArrivalGrid,
     uncertaintyGrid,
@@ -789,6 +827,7 @@ export function runAiOptimizer(grid, fireHeatmap, availableSquads, waterTankers,
 
   return {
     fireOrigin: { ...origin },
+    deploymentOrigin: { ...deploymentOrigin },
     fireline,
     firelineTargets: fireline.map((p) => ({ x: p.x, y: p.y })),
     squads: squadAssignments,

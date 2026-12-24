@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Offline training pipeline for the VanRakshak Nilgiri fire predictor.
+Offline training pipeline for the Fire OFF Nilgiri fire predictor.
 
 Trains a compact MLP on the exact eight features consumed by the browser:
 

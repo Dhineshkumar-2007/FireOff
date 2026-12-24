@@ -4,7 +4,7 @@ function statusTone(status, module) {
   if (!module) return 'danger';
   if (module === 'occurrence') {
     if (status === 'TRAINED_MODEL') return 'ok';
-    if (status === 'DEMO_MODEL') return 'warn';
+    if (status === 'DEMO_MODEL' || status === 'LOCAL_SCENARIO_HEURISTIC') return 'warn';
     return 'danger';
   }
   if (module === 'active-fire') {
@@ -52,7 +52,7 @@ function DataBanner({ dataMode, apiState }) {
         <span>
           {real
             ? 'Observed incidents are source detections. Heatmap values are model predictions, never observations.'
-            : 'All ignition, weather and resource values are simulated. No live claim is made.'}
+            : 'Local scenario fire and resource inputs; supplied weather values are operator scenarios, not live observations.'}
         </span>
       </div>
       <div className="intel-banner__meta">
@@ -64,7 +64,8 @@ function DataBanner({ dataMode, apiState }) {
   );
 }
 
-function ForecastSection({ modelStatus, predictions, apiState, weather = {}, onWeatherChange }) {
+function ForecastSection({ dataMode, modelStatus, predictions, apiState, weather = {}, onWeatherChange }) {
+  const localScenario = dataMode === 'simulation';
   const summary = useMemo(() => {
     const values = (predictions || []).map((item) => item.probability || 0);
     const buckets = { LOW: 0, MODERATE: 0, HIGH: 0, CRITICAL: 0 };
@@ -89,16 +90,18 @@ function ForecastSection({ modelStatus, predictions, apiState, weather = {}, onW
 
   return (
     <>
-      <DataBanner dataMode={apiState?.dataMode} apiState={apiState} />
+      <DataBanner dataMode={dataMode} apiState={apiState} />
       <div className="panel panel-pad">
         <div className="section-header">
           <div>
             <h2 className="section-title">Wildfire Occurrence Forecast</h2>
             <div className="section-kicker">
-              Geographic probability layer • separate from observed incidents and fire simulation
+              {localScenario
+                ? 'Local ignition-susceptibility score from fuel, SRTM terrain and scenario weather • not a calibrated probability'
+                : 'Backend geographic occurrence prediction • separate from observed incidents and fire-spread simulation'}
             </div>
           </div>
-          <span className={`status-pill connectivity-pill--${statusTone(modelStatus?.model_status)}`}>
+          <span className={`status-pill connectivity-pill--${statusTone(modelStatus?.model_status, 'occurrence')}`}>
             <span className="status-dot" />
             {modelStatus?.model_status || 'UNTRAINED_MODEL'}
           </span>
@@ -107,21 +110,25 @@ function ForecastSection({ modelStatus, predictions, apiState, weather = {}, onW
         <div className="kpi-grid">
           <div className="ai-kpi"><span>Model version</span><strong style={{ fontSize: '0.82rem' }}>{modelStatus?.model_version || 'none'}</strong></div>
           <div className="ai-kpi"><span>Grid cells scored</span><strong>{summary.count}</strong></div>
-          <div className="ai-kpi"><span>Max probability</span><strong>{Math.round(summary.max * 100)}%</strong></div>
-          <div className="ai-kpi"><span>Mean probability</span><strong>{Math.round(summary.mean * 100)}%</strong></div>
+          <div className="ai-kpi"><span>{localScenario ? 'Max scenario score' : 'Max probability'}</span><strong>{Math.round(summary.max * 100)}%</strong></div>
+          <div className="ai-kpi"><span>{localScenario ? 'Mean scenario score' : 'Mean probability'}</span><strong>{Math.round(summary.mean * 100)}%</strong></div>
         </div>
 
         <div className="intel-weather-grid">
           {[
-            ['temperatureC', 'Temperature (°C)'],
-            ['relativeHumidity', 'Humidity (%)'],
-            ['rainfallMm', 'Rainfall (mm)'],
-            ['dryDays', 'Dry days'],
-          ].map(([key, label]) => (
+            ['temperatureC', 'Temperature (°C)', -50, 70],
+            ['relativeHumidity', 'Humidity (%)', 0, 100],
+            ['rainfallMm', 'Rainfall (mm)', 0, 1000],
+            ['dryDays', 'Dry days', 0, 365],
+            ['fuelMoisturePct', 'Fuel moisture (%)', 1, 60],
+          ].map(([key, label, min, max]) => (
             <label key={key} className="slider-row">
               <span className="slider-row__head"><span>{label}</span><span className="slider-row__value">optional</span></span>
               <input
                 type="number"
+                min={min}
+                max={max}
+                step="any"
                 value={weather[key] ?? ''}
                 placeholder="not supplied"
                 onChange={(event) => onWeatherChange?.((prev) => ({
@@ -133,11 +140,19 @@ function ForecastSection({ modelStatus, predictions, apiState, weather = {}, onW
           ))}
         </div>
 
+        <div className="section-kicker">
+          {localScenario
+            ? 'These weather inputs also drive the local Rothermel-form fire-spread scenario; fuel moisture is estimated from weather when omitted.'
+            : 'Weather values are operator inputs; fuel moisture feeds the local spread model, and no missing value is presented as a live observation.'}
+        </div>
+
         <div className="ai-fog-alert">
           Data status: <strong>{modelStatus?.data_status || 'NO_CHECKPOINT'}</strong>.{' '}
-          {modelStatus?.validated_on_nilgiris
-            ? 'Validated checkpoint available.'
-            : 'Not validated on Nilgiris observations. Do not treat these probabilities as confirmed fire locations.'}
+          {localScenario
+            ? 'Heuristic susceptibility score only; fuel parameters are representative assumptions and are not validated on Nilgiris fire history.'
+            : modelStatus?.validated_on_nilgiris
+              ? 'Validated checkpoint available.'
+              : 'Not validated on Nilgiris observations. Do not treat these probabilities as confirmed fire locations.'}
         </div>
 
         {(modelStatus?.warnings || []).map((warning) => (
@@ -148,7 +163,7 @@ function ForecastSection({ modelStatus, predictions, apiState, weather = {}, onW
           <table className="agent-table">
             <thead>
               <tr>
-                <th>Cell</th><th>Probability</th><th>Category</th><th>Horizon</th><th>Data quality</th>
+                <th>Cell</th><th>{localScenario ? 'Scenario score' : 'Probability'}</th><th>Category</th><th>Horizon</th><th>Data quality</th>
               </tr>
             </thead>
             <tbody>
@@ -181,7 +196,7 @@ function IncidentSection({ incidents, apiState, dataMode }) {
           <div>
             <h2 className="section-title">Active Fire Incidents</h2>
             <div className="section-kicker">
-              Observed FSI / VIIRS / MODIS detections only • detection confidence is not occurrence probability
+              Observed FSI / VIIRS / MODIS only • ingest these feeds via the backend; confidence is not occurrence probability
             </div>
           </div>
           <span className={`status-pill ${apiState?.stale ? 'connectivity-pill--offline' : 'connectivity-pill--online'}`}>
@@ -209,7 +224,7 @@ function IncidentSection({ incidents, apiState, dataMode }) {
                 </tr>
               ))}
               {!incidents?.length && (
-                <tr><td colSpan="6">No stored observations. Ingest FSI/VIIRS/MODIS data via the backend when available.</td></tr>
+                <tr><td colSpan="6">No stored observations. Connect the backend and ingest FSI, VIIRS, or MODIS detections to populate this list.</td></tr>
               )}
             </tbody>
           </table>

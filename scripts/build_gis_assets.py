@@ -10,8 +10,9 @@ Outputs (committed so the PWA renders real geography offline):
 
 DEM comes from NASA SRTM 1-arcsecond tile N11E076 (public domain) and is
 downloaded to the system temp cache when --hgt is omitted. Satellite tiles are
-real Esri World Imagery tiles for the sector plus a small camera margin; no
-procedural imagery is generated here.
+real Esri World Imagery tiles: z11-14 cover a wide 3D horizon margin and
+z15-16 add close-up detail around the sector. No procedural imagery is
+generated here.
 
 Usage:
   python scripts/build_gis_assets.py
@@ -24,6 +25,7 @@ import argparse
 import gzip
 import json
 import math
+import shutil
 import sys
 import tempfile
 import time
@@ -51,25 +53,41 @@ from build_sector_map import (  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 PUBLIC_MAP = ROOT / "public" / "map"
 
-# Camera margin around the 4 km x 4 km sector (~1.3 km each side) so a slightly
-# tilted / rotated camera never reveals missing imagery or terrain at the edge.
-PAD_LAT = 0.012
-PAD_LON = 0.012
-PAD_MIN_LAT = MIN_LAT - PAD_LAT
-PAD_MAX_LAT = MAX_LAT + PAD_LAT
-PAD_MIN_LON = MIN_LON - PAD_LON
-PAD_MAX_LON = MAX_LON + PAD_LON
+# Two-tier camera margin around the 4 km x 4 km sector.
+#
+# The 3D view pitches to 58 deg at the sector-fit zoom (~14.02) and lets the
+# user pan to the sector edges. At that camera the viewport reaches ~0.09 deg
+# beyond the sector, so low-zoom tiles (z11-14) cover a wide 0.10 deg margin.
+# Esri imagery at z15-16 is only needed for the near field / close zoom, so it
+# keeps a compact 0.015 deg margin. The NASA SRTM source is ~30 m; z14 tiles
+# are ~9.4 m/px (already ~3x oversampled), so DEM and hillshade stop at z14.
+WIDE_PAD_DEG = 0.10
+DETAIL_PAD_DEG = 0.015
+
+WIDE_MIN_LAT = MIN_LAT - WIDE_PAD_DEG
+WIDE_MAX_LAT = MAX_LAT + WIDE_PAD_DEG
+WIDE_MIN_LON = MIN_LON - WIDE_PAD_DEG
+WIDE_MAX_LON = MAX_LON + WIDE_PAD_DEG
+
+DETAIL_MIN_LAT = MIN_LAT - DETAIL_PAD_DEG
+DETAIL_MAX_LAT = MAX_LAT + DETAIL_PAD_DEG
+DETAIL_MIN_LON = MIN_LON - DETAIL_PAD_DEG
+DETAIL_MAX_LON = MAX_LON + DETAIL_PAD_DEG
 
 SATELLITE_MIN_ZOOM = 11
 SATELLITE_MAX_ZOOM = 16
+SATELLITE_WIDE_MAX_ZOOM = 14
 TERRAIN_MIN_ZOOM = 11
-TERRAIN_MAX_ZOOM = 15
+TERRAIN_MAX_ZOOM = 14
 HILLSHADE_MIN_ZOOM = 11
-HILLSHADE_MAX_ZOOM = 16
+HILLSHADE_MAX_ZOOM = 14
 
 HILLSHADE_AZIMUTH_DEG = 315.0
 HILLSHADE_ALTITUDE_DEG = 45.0
 HILLSHADE_Z_FACTOR = 1.4
+# The hillshade overlay is subtle (opacity 0.66); 16 alpha steps keep gradients
+# smooth while cutting lossless PNG size roughly 3x.
+HILLSHADE_ALPHA_LEVELS = 16
 
 SATELLITE_URL = (
     "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
@@ -88,16 +106,39 @@ def tile_range(min_lat: float, max_lat: float, min_lon: float, max_lon: float, z
     return range(x0, x1 + 1), range(y0, y1 + 1)
 
 
+def satellite_tile_bounds(zoom: int):
+    if zoom <= SATELLITE_WIDE_MAX_ZOOM:
+        return WIDE_MIN_LAT, WIDE_MAX_LAT, WIDE_MIN_LON, WIDE_MAX_LON
+    return DETAIL_MIN_LAT, DETAIL_MAX_LAT, DETAIL_MIN_LON, DETAIL_MAX_LON
+
+
+def prune_unexpected_tiles(out_dir: Path, expected: set[Path]) -> int:
+    removed = 0
+    if not out_dir.exists():
+        return removed
+    for path in out_dir.rglob("*"):
+        if path.is_file() and path not in expected:
+            path.unlink()
+            removed += 1
+    for path in sorted(out_dir.rglob("*"), reverse=True):
+        if path.is_dir() and not any(path.iterdir()):
+            path.rmdir()
+    return removed
+
+
 def download_satellite_tiles(out_dir: Path) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     downloaded = 0
     skipped = 0
     failures: list[str] = []
+    expected: set[Path] = set()
     for zoom in range(SATELLITE_MIN_ZOOM, SATELLITE_MAX_ZOOM + 1):
-        xs, ys = tile_range(PAD_MIN_LAT, PAD_MAX_LAT, PAD_MIN_LON, PAD_MAX_LON, zoom)
+        min_lat, max_lat, min_lon, max_lon = satellite_tile_bounds(zoom)
+        xs, ys = tile_range(min_lat, max_lat, min_lon, max_lon, zoom)
         for x in xs:
             for y in ys:
                 dest = out_dir / str(zoom) / str(x) / f"{y}.jpg"
+                expected.add(dest)
                 if dest.exists() and dest.stat().st_size > 200:
                     skipped += 1
                     continue
@@ -124,6 +165,9 @@ def download_satellite_tiles(out_dir: Path) -> int:
         print(f"satellite z{zoom}: downloaded {downloaded}, cached {skipped}")
     if failures:
         raise RuntimeError(f"{len(failures)} satellite tiles failed: {failures[:8]}")
+    removed = prune_unexpected_tiles(out_dir, expected)
+    if removed:
+        print(f"removed {removed} stale satellite tiles outside the new footprint")
     return downloaded
 
 
@@ -144,7 +188,7 @@ def sector_slice(dem: SrtmTile, min_lat: float, max_lat: float, min_lon: float, 
 def render_hillshade_tile(dem: SrtmTile, zoom: int, x: int, y: int) -> Image.Image:
     size = 256
     lat_grid, lon_grid, _, inside = sector_slice(
-        dem, PAD_MIN_LAT, PAD_MAX_LAT, PAD_MIN_LON, PAD_MAX_LON, zoom, x, y, size
+        dem, WIDE_MIN_LAT, WIDE_MAX_LAT, WIDE_MIN_LON, WIDE_MAX_LON, zoom, x, y, size
     )
     d_lat = 1.0 / 3600.0
     d_lon = 1.0 / 3600.0
@@ -175,17 +219,19 @@ def render_hillshade_tile(dem: SrtmTile, zoom: int, x: int, y: int) -> Image.Ima
     rgba[..., 1] = np.where(shadow, 4, 255)
     rgba[..., 2] = np.where(shadow, 6, 250)
     alpha = np.where(shadow, shadow_alpha, np.where(highlight, highlight_alpha, 0.0))
+    alpha = np.round(np.clip(alpha, 0.0, 1.0) * (HILLSHADE_ALPHA_LEVELS - 1)) / (
+        HILLSHADE_ALPHA_LEVELS - 1
+    )
     rgba[..., 3] = np.where(inside, np.clip(alpha * 255.0, 0, 255), 0).astype(np.uint8)
     return Image.fromarray(rgba, mode="RGBA")
 
 
 def write_hillshade_tiles(dem: SrtmTile, out_dir: Path) -> int:
     if out_dir.exists():
-        for old in out_dir.rglob("*.png"):
-            old.unlink()
+        shutil.rmtree(out_dir)
     written = 0
     for zoom in range(HILLSHADE_MIN_ZOOM, HILLSHADE_MAX_ZOOM + 1):
-        xs, ys = tile_range(PAD_MIN_LAT, PAD_MAX_LAT, PAD_MIN_LON, PAD_MAX_LON, zoom)
+        xs, ys = tile_range(WIDE_MIN_LAT, WIDE_MAX_LAT, WIDE_MIN_LON, WIDE_MAX_LON, zoom)
         for x in xs:
             for y in ys:
                 tile = render_hillshade_tile(dem, zoom, x, y)
@@ -199,33 +245,30 @@ def write_hillshade_tiles(dem: SrtmTile, out_dir: Path) -> int:
 
 
 def encode_terrarium(elev: np.ndarray) -> np.ndarray:
-    """MapLibre 'terrarium' encoding: elevation = R*256 + G + B/256 - 32768."""
-    total = np.clip(elev + 32768.0, 0.0, 65536.0 - 1.0 / 256.0)
-    whole = np.floor(total)
-    r = (np.floor(whole / 256.0)).astype(np.uint16)
-    g = (whole % 256.0).astype(np.uint16)
-    b = (np.round((total - whole) * 256.0)).astype(np.uint16)
-    carry = b >= 256
-    b = np.where(carry, 0, b)
-    g = np.where(carry, (g + 1) % 256, g)
-    r = np.where(carry & (g == 0), r + 1, r)
-    # Guard against carry overflow at the top of the range.
-    r = np.clip(r, 0, 255)
-    rgb = np.stack([r, g, b], axis=-1).astype(np.uint8)
-    return rgb
+    """MapLibre 'terrarium' encoding: elevation = R*256 + G + B/256 - 32768.
+
+    SRTM heights are metre-scale, and quantising the bilinear samples to the
+    nearest metre (B=0) keeps the lossless RGB PNGs ~6x smaller while losing
+    less than 0.5 m in the 3D mesh.
+    """
+    total = np.clip(np.rint(elev) + 32768.0, 0.0, 65535.0)
+    whole = np.floor(total).astype(np.uint16)
+    r = (whole // 256).astype(np.uint8)
+    g = (whole % 256).astype(np.uint8)
+    b = np.zeros_like(r)
+    return np.stack([r, g, b], axis=-1)
 
 
 def write_terrain_tiles(dem: SrtmTile, out_dir: Path) -> int:
     if out_dir.exists():
-        for old in out_dir.rglob("*.png"):
-            old.unlink()
+        shutil.rmtree(out_dir)
     written = 0
     for zoom in range(TERRAIN_MIN_ZOOM, TERRAIN_MAX_ZOOM + 1):
-        xs, ys = tile_range(PAD_MIN_LAT, PAD_MAX_LAT, PAD_MIN_LON, PAD_MAX_LON, zoom)
+        xs, ys = tile_range(WIDE_MIN_LAT, WIDE_MAX_LAT, WIDE_MIN_LON, WIDE_MAX_LON, zoom)
         for x in xs:
             for y in ys:
                 _, _, z, inside = sector_slice(
-                    dem, PAD_MIN_LAT, PAD_MAX_LAT, PAD_MIN_LON, PAD_MAX_LON, zoom, x, y
+                    dem, WIDE_MIN_LAT, WIDE_MAX_LAT, WIDE_MIN_LON, WIDE_MAX_LON, zoom, x, y
                 )
                 rgb = encode_terrarium(z)
                 # Outside the padded bounds keep valid flat terrain (encoded 0 m)
@@ -324,8 +367,11 @@ north-west of Ooty town). The sector does not cover Ooty town.
 
 ## Satellite imagery (primary background)
 
-- Tiles: `public/map/satellite/{{z}}/{{x}}/{{y}}.jpg` (z{SATELLITE_MIN_ZOOM}-z{SATELLITE_MAX_ZOOM}), covering
-  the sector plus a {PAD_LAT:.3f} degree camera margin.
+- Tiles: `public/map/satellite/{{z}}/{{x}}/{{y}}.jpg`.
+  - z{SATELLITE_MIN_ZOOM}-z{SATELLITE_WIDE_MAX_ZOOM} cover the sector plus a {WIDE_PAD_DEG:.3f} degree
+    margin so a pitched, rotated 3D camera never sees missing imagery.
+  - z{SATELLITE_WIDE_MAX_ZOOM + 1}-z{SATELLITE_MAX_ZOOM} cover the sector plus a {DETAIL_PAD_DEG:.3f} degree
+    close-up margin for near-field 3D and high-zoom detail.
 - Source: Esri World Imagery (`{SATELLITE_URL}`).
 - Attribution: {SATELLITE_ATTRIBUTION}.
 - These are real retrieved imagery tiles (not synthetic or procedural terrain).
@@ -333,12 +379,16 @@ north-west of Ooty town). The sector does not cover Ooty town.
 ## Elevation, 3D terrain and hillshade (real DEM)
 
 - Source: NASA SRTM 1-arcsecond tile `N11E076` ({SRTM_URL}, public domain).
-- Terrain DEM tiles: `public/map/terrain/{{z}}/{{x}}/{{y}}.png` (z{TERRAIN_MIN_ZOOM}-z{TERRAIN_MAX_ZOOM}),
-  MapLibre Terrarium encoding generated from the SRTM tile by
-  `scripts/build_gis_assets.py`.
-- Hillshade tiles: `public/map/hillshade/{{z}}/{{x}}/{{y}}.png` (z{HILLSHADE_MIN_ZOOM}-z{HILLSHADE_MAX_ZOOM}),
-  neutral-alpha hillshade (azimuth {HILLSHADE_AZIMUTH_DEG:.0f} degrees, altitude {HILLSHADE_ALTITUDE_DEG:.0f} degrees,
-  z-factor {HILLSHADE_Z_FACTOR}) generated from the same SRTM tile.
+- Terrain DEM tiles: `public/map/terrain/{{z}}/{{x}}/{{y}}.png` (z{TERRAIN_MIN_ZOOM}-z{TERRAIN_MAX_ZOOM},
+  sector plus a {WIDE_PAD_DEG:.3f} degree 3D horizon margin), MapLibre Terrarium encoding
+  generated from the SRTM tile and quantised to 1 m (B=0) for compact lossless
+  PNGs. z{TERRAIN_MAX_ZOOM} is ~9.4 m/px, already ~3x oversampled from SRTM's
+  ~30 m grid, so no higher zooms are needed.
+- Hillshade tiles: `public/map/hillshade/{{z}}/{{x}}/{{y}}.png` (z{HILLSHADE_MIN_ZOOM}-z{HILLSHADE_MAX_ZOOM},
+  same {WIDE_PAD_DEG:.3f} degree margin), neutral-alpha hillshade (azimuth
+  {HILLSHADE_AZIMUTH_DEG:.0f} degrees, altitude {HILLSHADE_ALTITUDE_DEG:.0f} degrees, z-factor
+  {HILLSHADE_Z_FACTOR}, {HILLSHADE_ALPHA_LEVELS} alpha levels) generated from the same
+  SRTM tile.
 - Contours: `public/map/sector-contours.geojson`, {CONTOUR_INTERVAL_M:.0f} m interval marching-squares
   lines over the SRTM 1-arcsecond grid.
 - Grid elevations: `src/data/sectorElevation.js` (40x40 cells sampled at cell

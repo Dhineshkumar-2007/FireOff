@@ -1,5 +1,5 @@
 /**
- * [LOCAL SCENARIO CLOSED LOOP] VanRakshak Edge — Deterministic Digital Twin Tick
+ * [LOCAL SCENARIO CLOSED LOOP] Fire OFF — Deterministic Digital Twin Tick
  *
  * PROVENANCE: every output of this tick is SIMULATION. It is a local browser
  * fallback for offline scenario exploration, NOT the canonical decision-support
@@ -10,9 +10,9 @@
  * weighted-sum genetic heuristic, not NSGA-II.
  *
  * One tick executes four chained stages:
- *   Step A  PREDICT   — local demo seed-weight MLP produces burn/ember scores
- *                       for the 40x40 Mudumalai-04 twin and a heuristic
- *                       uncertainty map that grows in dense fog / smoke.
+ *   Step A  PREDICT   — Rothermel-form surface spread with demo-MLP diagnostics
+ *                       over the 40x40 fuel/elevation/slope grid and scenario weather
+ *                       demo MLP supplies spotting and uncertainty diagnostics.
  *   Step B  RECON     — 3 simulated drones follow a deterministic information-
  *                       gain heuristic, collapse scanned uncertainty to 0, and
  *                       feed SIMULATED thermal readings into the local heatmap.
@@ -72,8 +72,11 @@ function countFogCells(fog, threshold = 0.15) {
  * @param {number} [options.minutes] - current elapsed minute (0..120)
  * @param {number} [options.horizonMinutes] - upfront containment prediction horizon
  * @param {boolean} [options.fogMode]
+ * @param {object} [options.environment] - temperature, humidity, rain, dry days and fuel moisture
+ * @param {Array<{x:number,y:number}>} [options.additionalIgnitions] - secondary/spot-fire cells
  * @param {number} [options.squadCount]
  * @param {number} [options.tankerCount]
+ * @param {{x:number,y:number}} [options.deploymentOrigin]
  * @param {Array<object>|null} [options.availableSquads]
  * @param {number} [options.runId]
  * @param {number} [options.seed]
@@ -91,8 +94,11 @@ export function runClosedLoopTick({
   minutes = 45,
   horizonMinutes = 60,
   fogMode = false,
-  squadCount = 3,
-  tankerCount = 2,
+  environment = {},
+  additionalIgnitions = [],
+  squadCount = 0,
+  tankerCount = 0,
+  deploymentOrigin = fireOrigin,
   availableSquads = null,
   runId = 0,
   seed = 0xa11ce,
@@ -107,17 +113,18 @@ export function runClosedLoopTick({
   }
   const tickStarted = nowMs();
   const generatedIso = generatedAt || new Date().toISOString();
+  const spreadOptions = { fogMode, environment, additionalIgnitions };
 
   // -------------------------------------------------------------------------
-  // STEP A — Local demo surrogate prediction + heuristic uncertainty
+  // STEP A — Rothermel-form surface spread + demo-MLP diagnostics
   // -------------------------------------------------------------------------
-  const rawCurrent = simulateFireAI(baseGrid, fireOrigin, windDeg, windSpeed, minutes, { fogMode });
-  const rawPredicted = simulateFireAI(baseGrid, fireOrigin, windDeg, windSpeed, horizonMinutes, { fogMode });
+  const rawCurrent = simulateFireAI(baseGrid, fireOrigin, windDeg, windSpeed, minutes, spreadOptions);
+  const rawPredicted = simulateFireAI(baseGrid, fireOrigin, windDeg, windSpeed, horizonMinutes, spreadOptions);
   const rawUncertainty = summarizeUncertainty(rawCurrent.heatmap.uncertainty);
   const rawPredictedUncertainty = summarizeUncertainty(rawPredicted.heatmap.uncertainty);
 
   const stepA = {
-    label: 'A · PREDICT (DEMO SEED MODEL)',
+    label: 'A · PREDICT (ROTHERMEL-FORM SPREAD + DEMO DIAGNOSTICS)',
     simulated: true,
     dataProvenance: 'SIMULATION',
     modelStatus: 'DEMO_MODEL',
@@ -166,20 +173,18 @@ export function runClosedLoopTick({
   // the local heuristic envelope is re-shaped around simulated readings so the
   // local planner has updated scores.
   const calibratedCurrent = simulateFireAI(baseGrid, fireOrigin, windDeg, windSpeed, minutes, {
-    fogMode,
+    ...spreadOptions,
     precomputedHeatmap: feedbackCurrent,
   });
   const calibratedPredicted = simulateFireAI(baseGrid, fireOrigin, windDeg, windSpeed, horizonMinutes, {
-    fogMode,
+    ...spreadOptions,
     precomputedHeatmap: feedbackPredicted,
   });
 
   // Glance timeline: fire "now" vs fire in 30 minutes. Both are calibrated
   // with the same thermal observations so the two perimeters are comparable.
   const plus30Minutes = minutes + 30;
-  const rawPlus30 = simulateFireAI(baseGrid, fireOrigin, windDeg, windSpeed, plus30Minutes, {
-    fogMode,
-  });
+  const rawPlus30 = simulateFireAI(baseGrid, fireOrigin, windDeg, windSpeed, plus30Minutes, spreadOptions);
   const feedbackPlus30 = assimilateThermalObservations(rawPlus30.heatmap, observations, {
     blend: 0.42,
     neighborBlend: 0.25,
@@ -191,7 +196,7 @@ export function runClosedLoopTick({
     windSpeed,
     plus30Minutes,
     {
-      fogMode,
+      ...spreadOptions,
       precomputedHeatmap: feedbackPlus30,
     },
   );
@@ -224,6 +229,7 @@ export function runClosedLoopTick({
     tankerCount,
     {
       fireOrigin,
+      deploymentOrigin,
       runId,
       seed,
       hazardArrivalGrid,

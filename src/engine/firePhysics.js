@@ -1,33 +1,20 @@
 ﻿/**
- * [LOCAL DIGITAL-TWIN FALLBACK] Simplified Heuristic Fire Spread
+ * [LOCAL DIGITAL-TWIN FALLBACK] Rothermel-form surface spread scenario.
  *
- * PROVENANCE: SIMULATION only. The canonical fire-spread engine for decision
- * support is the backend (`backend/app/simulation/fire_simulator.py`). This
- * browser module is a local scenario fallback so the digital twin works
- * offline; it is NOT a validated physical fire model (e.g. it does not
- * implement Rothermel, FARSITE, or any empirically calibrated spread law).
- *
- * Local surrogate burn/ember scores come from the deterministic seed-weight
- * demo MLP (src/ai/fireSpreadModel.js), shaped by simplified terrain/wind
- * arrival heuristics:
- *
- *   demo seed-weight scores -> simplified terrain/wind envelope -> risk grid
- *
- * Canyon trap geometry and non-burnable barriers remain heuristic constraints.
- * All inference is local; no network or external API is used.
+ * PROVENANCE: SIMULATION only. The browser uses a Rothermel (1972)-form
+ * reaction/propagating-flux calculation with representative, uncalibrated fuel
+ * class assumptions, SRTM-derived elevation/slope, wind and estimated fuel
+ * moisture. It is not a validated FARSITE/Rothermel implementation and must not
+ * be treated as operational fire-behaviour guidance. A seed-weight demo MLP is
+ * retained for uncertainty and spotting diagnostics, not as the spread-rate
+ * calculation. The backend simulator remains a separate simplified model.
  */
 
 import { predictFireGrid } from '../ai/fireSpreadModel.js';
-
-const CELL_M = 100;
-
-const FUEL_WEIGHTS = {
-  eucalyptus: 1.7,
-  grassland: 1.25,
-  shola: 0.4,
-  safe_exit: 0.1,
-  water: 0.0,
-};
+import {
+  estimateFuelMoisturePct,
+  simulateRothermelArrivalGrid,
+} from './rothermel.js';
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -52,107 +39,20 @@ function normalize(dx, dy) {
   return { x: dx / mag, y: dy / mag, mag };
 }
 
-function getFuelWeight(fuel) {
-  return FUEL_WEIGHTS[fuel] ?? 0.5;
-}
-
-/**
- * Simplified heuristic slope factor (NOT the Rothermel slope model).
- */
-function slopeFactor(originElev, targetElev, horizontalDistanceM) {
-  const elevDiff = targetElev - originElev;
-  if (horizontalDistanceM <= 0) return 1;
-
-  if (elevDiff > 0) {
-    const tanTheta = elevDiff / horizontalDistanceM;
-    const cappedTan = Math.min(tanTheta, 2.0);
-    const boost = 1 + 5.275 * cappedTan * cappedTan;
-    return Math.min(boost, 12);
-  }
-  if (elevDiff < 0) return 0.7;
-  return 1.0;
-}
-
-/**
- * Wind alignment factor used to shape the heuristic arrival envelope.
- */
-function windFactor(dx, dy, windDeg, windSpeed) {
-  const dir = normalize(dx, dy);
-  if (dir.mag === 0) return 1;
-  const w = windVector(windDeg);
-  const dot = dir.x * w.x + dir.y * w.y;
-  const speedScale = clamp(windSpeed / 25, 0, 2);
-  return clamp(1 + 0.9 * speedScale * dot, 0.25, 2.4);
-}
-
-/**
- * Effective heuristic spread rate (meters per minute) for a target cell. Burn
- * magnitude itself comes from the demo seed-weight surrogate, not this function.
- */
-function effectiveSpreadRate(originCell, cell, windDeg, windSpeed) {
-  if (cell.x === originCell.x && cell.y === originCell.y) return Infinity;
-  const fuelWeight = getFuelWeight(cell.fuel);
-  if (fuelWeight <= 0) return 0;
-
-  const dx = cell.x - originCell.x;
-  const dy = cell.y - originCell.y;
-  const distM = Math.hypot(dx, dy) * CELL_M;
-
-  const baseMPerMin = 10;
-  const sFactor = slopeFactor(originCell.elevation, cell.elevation, distM);
-  const wFactor = windFactor(dx, dy, windDeg, windSpeed);
-  const localSlopePenalty = 1 - clamp((cell.slopeDeg - 30) / 60, 0, 0.25);
-
-  return baseMPerMin * fuelWeight * sFactor * wFactor * localSlopePenalty;
-}
-
-/**
- * Physics arrival envelope: how far the learned flame front can travel by `minutes`.
- */
-function arrivalEnvelope(originCell, cell, windDeg, windSpeed, minutes) {
-  if (cell.x === originCell.x && cell.y === originCell.y) return 1;
-  if (getFuelWeight(cell.fuel) <= 0) return 0;
-
-  const dx = cell.x - originCell.x;
-  const dy = cell.y - originCell.y;
-  const distM = Math.hypot(dx, dy) * CELL_M;
-  const effectiveRate = effectiveSpreadRate(originCell, cell, windDeg, windSpeed);
-  if (!(effectiveRate > 0)) return 0;
-
-  const reachM = effectiveRate * minutes;
-  if (reachM <= 0) return 0;
-
-  const softness = Math.max(25, reachM * 0.22);
-  return clamp(1 / (1 + Math.exp((distM - reachM) / softness)), 0, 1);
-}
-
 /**
  * Spatio-temporal hazard layer: estimated minutes until the physics front
  * reaches each cell (null when non-burnable or beyond the planning horizon).
  */
-function buildArrivalGrid(baseGrid, origin, windDeg, windSpeed, minutes) {
-  const size = baseGrid.length;
-  const originCell = baseGrid[origin.y][origin.x];
-  const horizon = Math.max(minutes + 120, 180);
-  const grid = Array.from({ length: size }, () => Array(size).fill(null));
-
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      if (x === origin.x && y === origin.y) {
-        grid[y][x] = 0;
-        continue;
-      }
-      const cell = baseGrid[y][x];
-      if (cell.fuel === 'water') continue;
-      const rate = effectiveSpreadRate(originCell, cell, windDeg, windSpeed);
-      if (!(rate > 0)) continue;
-      const arrival = (Math.hypot(x - origin.x, y - origin.y) * CELL_M) / rate;
-      if (Number.isFinite(arrival) && arrival <= horizon) {
-        grid[y][x] = Math.round(arrival * 10) / 10;
-      }
-    }
-  }
-  return grid;
+function buildArrivalGrid(baseGrid, origins, environment, horizonMinutes) {
+  const result = simulateRothermelArrivalGrid(
+    baseGrid,
+    origins,
+    environment,
+    horizonMinutes,
+  );
+  return result.arrival.map((row) => row.map((value) => (
+    Number.isFinite(value) ? Math.round(value * 10) / 10 : null
+  )));
 }
 
 function isActiveFire(cell) {
@@ -250,8 +150,20 @@ export function simulateFireAI(baseGrid, fireOrigin, windDeg = 0, windSpeed = 15
 
   const ox = clamp(Math.round(fireOrigin?.x ?? 0), 0, size - 1);
   const oy = clamp(Math.round(fireOrigin?.y ?? 0), 0, size - 1);
-  const originCell = baseGrid[oy][ox];
   const origin = { x: ox, y: oy };
+  const ignitionOrigins = [origin, ...(options.additionalIgnitions || [])]
+    .map((point) => ({
+      x: clamp(Math.round(point?.x ?? ox), 0, size - 1),
+      y: clamp(Math.round(point?.y ?? oy), 0, size - 1),
+    }))
+    .filter((point, index, list) => (
+      list.findIndex((candidate) => candidate.x === point.x && candidate.y === point.y) === index
+    ));
+  const environment = {
+    ...(options.environment || {}),
+    windSpeed,
+    windDeg,
+  };
   const fogMode = Boolean(options.fogMode);
 
   // One batched TFJS inference over all 1,600 digital-twin cells with the
@@ -265,6 +177,13 @@ export function simulateFireAI(baseGrid, fireOrigin, windDeg = 0, windSpeed = 15
     minutes,
     fogMode,
   });
+  const arrivalGrid = buildArrivalGrid(
+    baseGrid,
+    ignitionOrigins,
+    environment,
+    Math.max(minutes + 120, 180),
+  );
+  const ignitionKeys = new Set(ignitionOrigins.map((point) => `${point.x},${point.y}`));
 
   const next = baseGrid.map((row) =>
     row.map((cell) => ({
@@ -275,23 +194,23 @@ export function simulateFireAI(baseGrid, fireOrigin, windDeg = 0, windSpeed = 15
     })),
   );
 
-  // Pass 1: demo surrogate burn score shaped by the simplified arrival envelope.
+  // Pass 1: Rothermel-form spread arrival drives the active and forecast fire front.
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const base = baseGrid[y][x];
       const cell = next[y][x];
-      const envelope = arrivalEnvelope(originCell, base, windDeg, windSpeed, minutes);
-      const learnedBurn = heatmap.burn?.[y]?.[x] ?? 0.5;
+      const arrival = arrivalGrid[y][x];
+      if (arrival === null || base.fuel === 'water' || base.fuel === 'safe_exit') continue;
 
-      // Heuristic surrogate modulation; water / barriers still constrain spread.
-      const aiModulation = 0.62 + learnedBurn * 0.55;
-      cell.fireRisk = clamp(envelope * aiModulation, 0, 1);
-
-      if (x === ox && y === oy) {
-        cell.fireRisk = base.fuel === 'water' ? 0 : 1;
+      if (ignitionKeys.has(`${x},${y}`)) {
+        cell.fireRisk = 1;
+      } else if (arrival <= minutes) {
+        const elapsedBurnMinutes = minutes - arrival;
+        cell.fireRisk = clamp(0.66 + elapsedBurnMinutes / 360, 0.66, 1);
+      } else {
+        const leadMinutes = arrival - minutes;
+        cell.fireRisk = clamp(0.48 * Math.exp(-leadMinutes / Math.max(15, minutes * 0.35)), 0, 0.48);
       }
-      if (base.fuel === 'water') cell.fireRisk = 0;
-      if (cell.fireRisk < 0.02) cell.fireRisk = 0;
     }
   }
 
@@ -345,14 +264,12 @@ export function simulateFireAI(baseGrid, fireOrigin, windDeg = 0, windSpeed = 15
         continue;
       }
 
-      const upslopeOfFire = y < oy;
+      const upslopeOfFire = ignitionOrigins.some((point) => y < point.y);
       const inRavine = isInSteepRavine(baseGrid, x, y);
       const threatened = cell.fireRisk > 0.12 || cell.emberRisk > 0.35;
       cell.isTrap = Boolean(upslopeOfFire && inRavine && threatened);
     }
   }
-
-  const arrivalGrid = buildArrivalGrid(baseGrid, origin, windDeg, windSpeed, minutes);
 
   return {
     grid: next,
@@ -363,6 +280,9 @@ export function simulateFireAI(baseGrid, fireOrigin, windDeg = 0, windSpeed = 15
       source: heatmap.source,
       dataProvenance: 'SIMULATION',
       modelStatus: 'DEMO_MODEL',
+      spreadModel: 'ROTHERMEL_FORM_UNCALIBRATED',
+      fuelMoisturePct: estimateFuelMoisturePct(environment),
+      ignitionCount: ignitionOrigins.length,
       validatedOnNilgiris: false,
       confidence: null,
       confidenceLabel: 'NOT_CALIBRATED',

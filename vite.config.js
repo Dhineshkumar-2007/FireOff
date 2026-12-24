@@ -32,8 +32,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['**/*'],
       manifest: {
-        name: 'VanRakshak Edge',
-        short_name: 'VanRakshak',
+        name: 'Fire OFF',
+        short_name: 'Fire OFF',
         description: 'Offline Tactical Survival Co-Pilot for Nilgiri Forest Rangers',
         theme_color: '#0f172a',
         background_color: '#0f172a',
@@ -50,8 +50,12 @@ export default defineConfig({
         ],
       },
       workbox: {
-        // Cache all app assets so the full experience works in Airplane Mode.
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,json,webmanifest,txt,woff2}'],
+        // Cache all app assets so the full experience works in Airplane Mode,
+        // including the local satellite JPGs, SRTM DEM/hillshade PNGs, contours
+        // and PMTiles archive that back the 2D/3D terrain map.
+        globPatterns: [
+          '**/*.{js,css,html,ico,png,jpg,jpeg,svg,json,geojson,pmtiles,webmanifest,txt,woff2}',
+        ],
         navigateFallback: '/index.html',
         cleanupOutdatedCaches: true,
         clientsClaim: true,

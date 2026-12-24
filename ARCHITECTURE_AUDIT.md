@@ -1,4 +1,4 @@
-# VanRakshak Edge / FireOff — Architecture Audit Report
+# Fire OFF — Architecture Audit Report
 
 ## 1. REPOSITORY OVERVIEW
 

@@ -91,7 +91,7 @@ export function CommandBar({
           <Flame size={20} color="#fb923c" strokeWidth={2.2} />
         </div>
         <div style={{ minWidth: 0 }}>
-          <h1 className="brand-title">VanRakshak Edge // Mission 01: The Fireline</h1>
+          <h1 className="brand-title">Fire OFF // Mission 01: The Fireline</h1>
           <div className="brand-subtitle">
             Sector: Mudumalai-04 • Nilgiris forest • 4km × 4km
             {offlineCacheReady ? ' • EDGE PACKET CACHED' : ''}

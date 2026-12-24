@@ -77,9 +77,7 @@ def _synthetic_terrain() -> tuple[list[list[float]], list[list[float]], list[lis
             elevation_value = base - 8 * ravine
             elevation_row.append(round(elevation_value, 2))
             slope_row.append(round(4 + ravine * 1.9 + abs(math.sin((x + y) / 4.0)) * 12, 2))
-            if abs(x - ((GRID_SIZE - 1) - y)) <= 1:
-                fuel_value = "water"
-            elif x < 14:
+            if x < 14:
                 fuel_value = "eucalyptus"
             elif x > 26:
                 fuel_value = "shola"

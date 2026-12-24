@@ -24,13 +24,14 @@ import ViirsDetection from './components/ViirsDetection.jsx';
 import { createNilgiriGrid, GRID_SIZE } from './data/nilgiriGrid.js';
 import { findSafeRoute } from './engine/safeRouter.js';
 import { getFireModelInfo, loadFireModel } from './ai/fireSpreadModel.js';
+import { predictOccurrenceRiskGrid } from './engine/rothermel.js';
 import { runSquadSafetyAssessment } from './ai/autonomousAgents.js';
 import { runClosedLoopTick } from './core/closedLoopEngine.js';
 import { cacheOfflineState } from './core/offlineSync.js';
 import {
   refreshSquadAssignment,
+  refreshTankerPositions,
   createSquadPacket,
-  DEFAULT_RESOURCES,
 } from './engine/resourceOptimizer.js';
 import { gridToLatLon } from './utils/geoMapper.js';
 import { parseFsiSms } from './utils/smsParser.js';
@@ -147,10 +148,13 @@ export default function App() {
   const [windDeg, setWindDeg] = useState(0);
 
   const [fireOrigin, setFireOrigin] = useState(DEFAULT_FIRE_ORIGIN);
+  const [breakouts, setBreakouts] = useState([]);
   const [rangerPos, setRangerPos] = useState(DEFAULT_RANGER_POS);
 
-  const [squadCount, setSquadCount] = useState(DEFAULT_RESOURCES.squadCount);
-  const [tankerCount, setTankerCount] = useState(DEFAULT_RESOURCES.tankerCount);
+  const [squadCount, setSquadCount] = useState(0);
+  const [tankerCount, setTankerCount] = useState(0);
+  const [deployedSquadCount, setDeployedSquadCount] = useState(0);
+  const [deployedTankerCount, setDeployedTankerCount] = useState(0);
   const [optimizerRunId, setOptimizerRunId] = useState(0);
   const [modelInfo, setModelInfo] = useState(() => getFireModelInfo());
   const [modelVersion, setModelVersion] = useState(0);
@@ -163,6 +167,7 @@ export default function App() {
     relativeHumidity: null,
     rainfallMm: null,
     dryDays: null,
+    fuelMoisturePct: null,
   });
   const [backendModelStatus, setBackendModelStatus] = useState(null);
   const [incidents, setIncidents] = useState([]);
@@ -177,8 +182,9 @@ export default function App() {
   });
   const [decision, setDecision] = useState(null);
   const [analysisLoading, setAnalysisLoading] = useState(false);
-  const [selectedSquadId, setSelectedSquadId] = useState(DEFAULT_RESOURCES.squads[0].id);
+  const [selectedSquadId, setSelectedSquadId] = useState('');
   const [squadPositions, setSquadPositions] = useState({});
+  const [tankerPositions, setTankerPositions] = useState({});
   const [packet, setPacket] = useState(null);
   const [forecastMetadata, setForecastMetadata] = useState(null);
   const [forecastEvaluation, setForecastEvaluation] = useState(null);
@@ -236,10 +242,10 @@ export default function App() {
   );
 
   // [LOCAL SCENARIO TWIN] Deterministic tick on every scenario change:
-  // Step A demo seed-weight surrogate + heuristic uncertainty, Step B rule-based
-  // simulated thermal recon + scenario feedback, Step C weighted-sum genetic
-  // heuristic with A* escape checks (not NSGA-II), Step D compact Airplane Mode
-  // packets. Every local output is SIMULATED; the canonical engine is backend.
+  // Rothermel-form surface spread uses fuel/elevation/slope and scenario weather;
+  // the demo MLP supplies diagnostic spotting/uncertainty only. Thermal recon is
+  // simulated feedback, allocation is a weighted heuristic, and all outputs
+  // remain SIMULATED rather than validated operational guidance.
   const closedLoop = useMemo(
     () =>
       runClosedLoopTick({
@@ -250,8 +256,11 @@ export default function App() {
         minutes,
         horizonMinutes: 60,
         fogMode,
-        squadCount,
-        tankerCount,
+        environment: { ...observationWeather, windSpeed, windDeg },
+        additionalIgnitions: breakouts,
+        squadCount: deployedSquadCount,
+        tankerCount: deployedTankerCount,
+        deploymentOrigin: rangerPos,
         runId: optimizerRunId,
         seed: 0xa11ce + optimizerRunId + modelVersion,
         minutesAhead: 15,
@@ -266,8 +275,11 @@ export default function App() {
       windSpeed,
       minutes,
       fogMode,
-      squadCount,
-      tankerCount,
+      observationWeather,
+      breakouts,
+      deployedSquadCount,
+      deployedTankerCount,
+      rangerPos,
       optimizerRunId,
       modelVersion,
       dataMode,
@@ -297,10 +309,13 @@ export default function App() {
   const plan = useMemo(() => {
     let next = basePlan;
     Object.entries(squadPositions).forEach(([squadId, position]) => {
-      next = refreshSquadAssignment(next, squadId, position, grid);
+      next = refreshSquadAssignment(next, squadId, position, grid, {
+        hazardArrivalGrid,
+        safetyMarginMin: 10,
+      });
     });
-    return next;
-  }, [basePlan, grid, squadPositions]);
+    return refreshTankerPositions(next, tankerPositions, grid);
+  }, [basePlan, grid, hazardArrivalGrid, squadPositions, tankerPositions]);
 
   // [STEP B] Deterministic rule-based simulated drone recon + 15-minute canyon
   // entrapment heuristic. If a field D-Pad override moved a squad, refresh only
@@ -438,9 +453,29 @@ export default function App() {
     };
   }, [grid, routeResult.distanceMeters, routeResult.targetType, plan, modelInfo]);
 
+  const localOccurrenceRisk = useMemo(
+    () => predictOccurrenceRiskGrid(baseGrid, { ...observationWeather, windSpeed, windDeg }),
+    [baseGrid, observationWeather, windSpeed, windDeg],
+  );
+  const localOccurrencePredictions = useMemo(() => localOccurrenceRisk.flatMap((row, y) =>
+    row.map((probability, x) => ({
+      cell_id: `${x}:${y}`,
+      probability,
+      risk_category: probability >= 0.75 ? 'CRITICAL' : probability >= 0.5 ? 'HIGH' : probability >= 0.25 ? 'MODERATE' : 'LOW',
+      model_version: 'local-scenario-risk-v1',
+      prediction_horizon_days: 7,
+      data_quality: ['SIMULATION', 'SRTM_ELEVATION', 'MODELLED_FUEL_CLASS', 'ROTHERMEL_FUEL_ASSUMPTIONS'],
+      simulated_input: true,
+    })),
+  ), [localOccurrenceRisk]);
+  const occurrencePredictions = dataMode === 'real' ? predictions : localOccurrencePredictions;
   const forecastHeatmap = useMemo(
-    () => (dataMode === 'real' && predictions.length ? predictionsToGrid(predictions, GRID_SIZE) : null),
-    [dataMode, predictions],
+    () => (dataMode === 'real' && predictions.length
+      ? predictionsToGrid(predictions, GRID_SIZE)
+      : dataMode === 'simulation'
+        ? localOccurrenceRisk
+        : null),
+    [dataMode, predictions, localOccurrenceRisk],
   );
 
   const activeModelStatus = backendModelStatus
@@ -455,11 +490,21 @@ export default function App() {
         ],
       };
 
+  const forecastModelStatus = dataMode === 'real'
+    ? activeModelStatus
+    : {
+        model_status: 'LOCAL_SCENARIO_HEURISTIC',
+        model_version: 'fuel-terrain-susceptibility-v1',
+        data_status: 'LOCAL_ENVIRONMENTAL_INPUTS',
+        validated_on_nilgiris: false,
+        warnings: [],
+      };
+
   const rangerCell = cellAt(grid, rangerPos.x, rangerPos.y);
   const fireOriginCell = cellAt(baseGrid, fireOrigin.x, fireOrigin.y);
   const parsedCell =
     lastSmsResult?.isValid ? cellAt(baseGrid, lastSmsResult.x, lastSmsResult.y) : null;
-  const simKey = `${minutes}-${windSpeed}-${windDeg}-${fireOrigin.x}-${fireOrigin.y}-${optimizerRunId}-${modelVersion}-${fogMode ? 'fog' : 'clear'}`;
+  const simKey = `${minutes}-${windSpeed}-${windDeg}-${fireOrigin.x}-${fireOrigin.y}-${breakouts.map((point) => `${point.x}:${point.y}`).join('|')}-${JSON.stringify(observationWeather)}-${optimizerRunId}-${modelVersion}-${fogMode ? 'fog' : 'clear'}`;
 
   const showToast = useCallback((message, tone = 'info') => {
     setToast({ message, tone, id: Date.now() + Math.random() });
@@ -690,12 +735,49 @@ export default function App() {
     setInteractionMode('move');
   }, []);
 
+  const placeSquad = useCallback((squadId, pos) => {
+    if (!squadId) return;
+    setSquadPositions((current) => ({ ...current, [squadId]: clampPos(pos, GRID_SIZE) }));
+  }, []);
+
+  const placeTanker = useCallback((tankerId, pos) => {
+    if (!tankerId) return;
+    setTankerPositions((current) => ({ ...current, [tankerId]: clampPos(pos, GRID_SIZE) }));
+  }, []);
+
   const setIgnition = useCallback((pos) => {
     const next = clampPos(pos, GRID_SIZE);
     setFireOrigin(next);
+    setBreakouts([]);
     setSquadPositions({});
     setPacket(null);
   }, []);
+
+  const addBreakout = useCallback((pos) => {
+    const next = clampPos(pos, GRID_SIZE);
+    const cell = cellAt(baseGrid, next.x, next.y);
+    if (!cell || cell.fuel === 'water' || cell.fuel === 'safe_exit') {
+      showToast('Breakout ignition must be placed on a burnable fuel cell.', 'warn');
+      return;
+    }
+    if (fireOrigin.x === next.x && fireOrigin.y === next.y) {
+      showToast('The primary ignition already occupies that cell.', 'warn');
+      return;
+    }
+    if (breakouts.some((point) => point.x === next.x && point.y === next.y)) {
+      showToast('A breakout ignition already exists at that cell.', 'warn');
+      return;
+    }
+    setBreakouts((current) => [...current, next]);
+    setPacket(null);
+    showToast(`Secondary breakout added at (${next.x}, ${next.y})`, 'info');
+  }, [baseGrid, breakouts, fireOrigin.x, fireOrigin.y, showToast]);
+
+  const clearBreakouts = useCallback(() => {
+    setBreakouts([]);
+    setPacket(null);
+    showToast('Secondary ignition points cleared', 'info');
+  }, [showToast]);
 
   const handleParseSms = useCallback(() => {
     const parsed = parseFsiSms(smsText);
@@ -724,6 +806,7 @@ export default function App() {
       return;
     }
     setFireOrigin(clampPos(target, GRID_SIZE));
+    setBreakouts([]);
     setSquadPositions({});
     setPacket(null);
     setPrimaryView('twin');
@@ -745,6 +828,7 @@ export default function App() {
 
     setPendingSmsOrigin({ x: parsed.x, y: parsed.y });
     setFireOrigin({ x: parsed.x, y: parsed.y });
+    setBreakouts([]);
     setSquadPositions({});
     setOptimizerRunId((n) => n + 1);
     showToast(`FSI alert triggered at (${parsed.x}, ${parsed.y}) • deployment plan regenerated`, 'info');
@@ -759,17 +843,20 @@ export default function App() {
   }, [showToast]);
 
   const handleRunOptimizer = useCallback(() => {
+    setDeployedSquadCount(squadCount);
+    setDeployedTankerCount(tankerCount);
     setOptimizerRunId((n) => n + 1);
     setSquadPositions({});
+    setTankerPositions({});
+    setSelectedSquadId(squadCount > 0 ? 'Squad Alpha' : '');
     setPacket(null);
-    setSelectedSquadId((prev) => (
-      plan.squads.some((s) => s.squadId === prev) ? prev : plan.squads[0]?.squadId || prev
-    ));
     showToast(
-      `Deployment generated: ${plan.squads.length} squads • ${plan.tankers.length} tankers • ${plan.containmentPercent}% containment`,
-      'info',
+      squadCount || tankerCount
+        ? `Deploying ${squadCount} field units and ${tankerCount} tankers from the current simulation scenario`
+        : 'No field units deployed — simulation remains active',
+      squadCount || tankerCount ? 'info' : 'warn',
     );
-  }, [plan, showToast]);
+  }, [squadCount, tankerCount, showToast]);
 
   // 1-click sample FSI alert for the Tactical Drawer.
   const handleSampleMudumalaiAlert = useCallback(() => {
@@ -785,6 +872,7 @@ export default function App() {
     }
     setPendingSmsOrigin({ x: parsed.x, y: parsed.y });
     setFireOrigin({ x: parsed.x, y: parsed.y });
+    setBreakouts([]);
     setSquadPositions({});
     setOptimizerRunId((n) => n + 1);
     showToast(
@@ -799,15 +887,14 @@ export default function App() {
   }, []);
 
   const handleSquadCountChange = useCallback((count) => {
-    setSquadCount(count);
-    setSquadPositions({});
+    const parsed = Number(count);
+    setSquadCount(Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : 0);
     setPacket(null);
-    const ids = DEFAULT_RESOURCES.squads.slice(0, count).map((s) => s.id);
-    setSelectedSquadId((prev) => (ids.includes(prev) ? prev : ids[0]));
   }, []);
 
   const handleTankerCountChange = useCallback((count) => {
-    setTankerCount(count);
+    const parsed = Number(count);
+    setTankerCount(Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : 0);
     setPacket(null);
   }, []);
 
@@ -1027,20 +1114,24 @@ export default function App() {
     setWindSpeed(25);
     setWindDeg(0);
     setFireOrigin(DEFAULT_FIRE_ORIGIN);
+    setBreakouts([]);
     setRangerPos(DEFAULT_RANGER_POS);
     setInteractionMode('move');
     setSimDockCollapsed(false);
     setFogMode(false);
     setDataMode('simulation');
-    setObservationWeather({ temperatureC: null, relativeHumidity: null, rainfallMm: null, dryDays: null });
+    setObservationWeather({ temperatureC: null, relativeHumidity: null, rainfallMm: null, dryDays: null, fuelMoisturePct: null });
     setPredictions([]);
     setIncidents([]);
     setDecision(null);
-    setSquadCount(DEFAULT_RESOURCES.squadCount);
-    setTankerCount(DEFAULT_RESOURCES.tankerCount);
+    setSquadCount(0);
+    setTankerCount(0);
+    setDeployedSquadCount(0);
+    setDeployedTankerCount(0);
     setOptimizerRunId((n) => n + 1);
     setSquadPositions({});
-    setSelectedSquadId(DEFAULT_RESOURCES.squads[0].id);
+    setTankerPositions({});
+    setSelectedSquadId('');
     setPacket(null);
     setPrimaryView('twin');
     setMode('command');
@@ -1085,8 +1176,13 @@ export default function App() {
     fogMode,
     rangerPos,
     fireOrigin,
+    breakouts,
+    onAddBreakout: addBreakout,
+    onClearBreakouts: clearBreakouts,
     interactionMode,
     onMoveRanger: placeRanger,
+    onMoveSquad: placeSquad,
+    onMoveTanker: placeTanker,
     onSetFireOrigin: setIgnition,
     simKey,
     selectedSquadId: activeSquad?.squadId || '',
@@ -1205,7 +1301,7 @@ export default function App() {
                 <div>
                   <h2 className="section-title">Deployment Map</h2>
                   <div className="section-kicker">
-                    Animated cyan deployment routes • green A* escape routes • white containment fireline
+                    Drag any squad or tanker to reposition • terrain-aware walking routes update with unit locations
                   </div>
                 </div>
                 <span className="sector-pill connectivity-pill--online">RUN #{plan.runId}</span>
@@ -1214,15 +1310,19 @@ export default function App() {
               <div className="info-strip">
                 <InfoCard
                   label="Squads Deployed"
-                  value={`${plan.squads.length} / 4`}
-                  detail={plan.squads.map((s) => s.squadId).join(' • ')}
+                  value={`${plan.squads.length} deployed`}
+                  detail={plan.squads.map((s) => s.squadId).join(' • ') || 'Simulation only — no units deployed'}
                   tone="ok"
                 />
                 <InfoCard
-                  label="Tanker Nodes"
-                  value={`${plan.tankers.length} / 3`}
-                  detail="Road / safe-exit access only"
-                  tone="ok"
+                  label="Tankers Deployed"
+                  value={String(plan.tankers.length)}
+                  detail={!plan.tankers.length
+                    ? 'No tankers deployed'
+                    : plan.constraints?.tankerRoadNodesOnly === false
+                      ? 'Manual position is off road-access nodes'
+                      : 'Road / safe-exit access nodes'}
+                  tone={plan.constraints?.tankerRoadNodesOnly === false ? 'warn' : 'ok'}
                 />
                 <InfoCard
                   label="LCES Compliance"
@@ -1346,8 +1446,8 @@ export default function App() {
               section={activeTab}
               dataMode={dataMode}
               apiState={apiState}
-              modelStatus={activeModelStatus}
-              predictions={predictions}
+              modelStatus={forecastModelStatus}
+              predictions={occurrencePredictions}
               incidents={incidents}
               decision={decision}
               plan={plan}
@@ -1425,8 +1525,8 @@ export default function App() {
                 <DiagRow label="Backend sync" value={apiState.lastSync ? new Date(apiState.lastSync).toLocaleString() : 'Not synced'} />
                 <DiagRow label="Service worker" value="autoUpdate • Workbox precache" />
                 <DiagRow label="Geo mapping" value="Lat 11.3900–11.4300 • Lon 76.6750–76.7150 (within 76.67–76.71 corridor) • 100m cells" />
-                <DiagRow label="Map tiles" value="Local vector terrain only — no external tile requests" />
-                <DiagRow label="Physics engine" value={`simulateFireAI digital twin • t=${minutes}m • ${windSpeed}km/h @ ${windDeg}°`} />
+                <DiagRow label="Map tiles" value="Local offline Esri satellite + NASA SRTM DEM/hillshade/contours — no external tile requests" />
+                <DiagRow label="Physics engine" value={`Rothermel-form surface spread • t=${minutes}m • ${windSpeed}km/h @ ${windDeg}° • fuel moisture ${closedLoop.currentSim.modelTelemetry.fuelMoisturePct}%`} />
                 <DiagRow label="AI model" value={`${modelInfo.source} • ${modelInfo.inferenceMs}ms batched inference`} />
                 <DiagRow label="Router" value={`8-dir A* • ${routeResult.path.length} waypoints • alert ${activeAlertLevel}`} />
                 <DiagRow label="Agents" value={`${agents.summary.activeDrones} drones • 15-min forecast • fog ${agents.summary.fogMode ? 'ON' : 'OFF'}`} />
@@ -1478,6 +1578,28 @@ export default function App() {
               <span>Escape: <strong>{activeSquad.escapeStatus}</strong></span>
               <span>Water: <strong>{activeSquad.waterDistanceMeters} m</strong></span>
               <span>Tanker: <strong>{activeSquad.tankerDistanceMeters} m</strong></span>
+            </div>
+          </section>
+        )}
+
+        {mode === 'field' && activeTab === 'hud' && !activeSquad && (
+          <section className="view-enter field-view" aria-label="No field units deployed">
+            <div className="panel panel-pad field-brief">
+              <h2 className="section-title">No Field Units Deployed</h2>
+              <div className="section-kicker">
+                The fire simulation is running without field units. Choose a unit count in Deployment and deploy them to create a squad HUD and walking routes.
+              </div>
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={() => {
+                  setPrimaryView('twin');
+                  setMode('command');
+                  setActiveTab('deploy');
+                }}
+              >
+                Open Unit Deployment
+              </button>
             </div>
           </section>
         )}

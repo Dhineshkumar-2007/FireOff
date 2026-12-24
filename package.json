@@ -1,5 +1,5 @@
 {
-  "name": "vanrakshak-edge",
+  "name": "fire-off-edge",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test tests/frontend/provenance.test.mjs tests/frontend/smsParser.test.mjs tests/frontend/featureRecords.test.mjs"
+    "test": "node --test tests/frontend/provenance.test.mjs tests/frontend/smsParser.test.mjs tests/frontend/featureRecords.test.mjs tests/frontend/rothermel.test.mjs"
   },
   "dependencies": {
     "@protomaps/basemaps": "^5.7.2",
@@ -22,8 +22,8 @@
     "react-leaflet": "^4.2.1"
   },
   "devDependencies": {
-    "@vitejs/plugin-react": "^4.3.4",
-    "vite": "^6.0.1",
+    "@vitejs/plugin-react": "^4.7.0",
+    "vite": "^6.4.6",
     "vite-plugin-pwa": "^0.21.1"
   }
 }

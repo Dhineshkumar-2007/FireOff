@@ -99,12 +99,13 @@ function traversalCost(from, to, dx, dy) {
 }
 
 function heuristic(a, b) {
-  // Octile distance (admissible for 8-directional grid with diagonal cost 1.414).
+  // Water cells can lower cardinal traversal cost to 0.5, so scale octile
+  // distance by the minimum edge cost to keep A* admissible and optimal.
   const dx = Math.abs(a.x - b.x);
   const dy = Math.abs(a.y - b.y);
   const dMin = Math.min(dx, dy);
   const dMax = Math.max(dx, dy);
-  return dMax - dMin + 1.414 * dMin;
+  return 0.5 * (dMax - dMin + 1.414 * dMin);
 }
 
 function reconstructPath(cameFrom, endKey) {
@@ -237,6 +238,27 @@ function astarToTargets(grid, start, targets, targetType) {
   }
 
   return null;
+}
+
+/** Find a terrain-aware walkable route between two grid cells. */
+export function findWalkablePath(grid, start, target) {
+  const size = grid?.length ?? 0;
+  if (!size || !start || !target) return [];
+  const boundedStart = {
+    x: clamp(Math.round(start.x), 0, size - 1),
+    y: clamp(Math.round(start.y), 0, size - 1),
+  };
+  const boundedTarget = {
+    x: clamp(Math.round(target.x), 0, size - 1),
+    y: clamp(Math.round(target.y), 0, size - 1),
+  };
+  const result = astarToTargets(
+    grid,
+    boundedStart,
+    [boundedTarget],
+    'waypoint',
+  );
+  return result?.path || [];
 }
 
 function collectTargets(grid, predicate) {

@@ -35,7 +35,7 @@ export function PacketPanel({ plan, selectedSquadId, onSelectSquad, packet, onEx
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `vanrakshak-${packet.squad.replace(/\s+/g, '-').toLowerCase()}-offline.json`;
+    link.download = `fire-off-${packet.squad.replace(/\s+/g, '-').toLowerCase()}-offline.json`;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -158,39 +158,42 @@ export default function CommandPanel({
         <div className="resource-grid">
           <label className="slider-row">
             <span className="slider-row__head">
-              <span>Field Squads</span>
-              <span className="slider-row__value">{squadCount} units</span>
+              <span>Field units to deploy</span>
+              <span className="slider-row__value">{squadCount} selected</span>
             </span>
             <input
-              type="range"
-              min={1}
-              max={4}
+              className="unit-count-input"
+              type="number"
+              min={0}
               step={1}
               value={squadCount}
-              onChange={(e) => onSquadCountChange(Number(e.target.value))}
-              aria-label="Number of field squads"
+              onChange={(e) => onSquadCountChange(e.target.value)}
+              aria-label="Number of field units to deploy"
             />
           </label>
           <label className="slider-row">
             <span className="slider-row__head">
-              <span>Water Tankers</span>
-              <span className="slider-row__value">{tankerCount} units</span>
+              <span>Water tankers to deploy</span>
+              <span className="slider-row__value">{tankerCount} selected</span>
             </span>
             <input
-              type="range"
-              min={1}
-              max={3}
+              className="unit-count-input"
+              type="number"
+              min={0}
               step={1}
               value={tankerCount}
-              onChange={(e) => onTankerCountChange(Number(e.target.value))}
-              aria-label="Number of water tankers"
+              onChange={(e) => onTankerCountChange(e.target.value)}
+              aria-label="Number of water tankers to deploy"
             />
           </label>
         </div>
 
+        <div className="section-kicker deployment-control-note">
+          Simulation only until you deploy. Field-unit counts are open-ended; tankers use available road / safe-exit staging nodes.
+        </div>
         <button type="button" className="btn btn--primary btn--block optimizer-btn" onClick={onRunOptimizer}>
           <Cpu size={16} aria-hidden="true" style={{ marginRight: 8, verticalAlign: '-3px' }} />
-          Run AI Deployment Optimizer
+          Deploy Units to Simulation
         </button>
 
         <div className="optimizer-kpis">

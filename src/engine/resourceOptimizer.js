@@ -17,7 +17,7 @@
  * - Water tankers restricted to accessible road / safe-exit nodes.
  */
 
-import { findSafeRoute } from './safeRouter.js';
+import { findSafeRoute, findWalkablePath } from './safeRouter.js';
 import { gridDistanceMeters, gridToLatLon } from '../utils/geoMapper.js';
 
 export const SQUAD_ROSTER = [
@@ -48,10 +48,10 @@ export const SQUAD_ROSTER = [
 ];
 
 export const DEFAULT_RESOURCES = {
-  squadCount: 3,
-  tankerCount: 2,
+  squadCount: 0,
+  tankerCount: 0,
   squads: SQUAD_ROSTER,
-  waterTankers: 2,
+  waterTankers: 0,
 };
 
 const FIRELINE_BAND = { min: 0.15, max: 0.45 };
@@ -183,18 +183,7 @@ function buildFireline(predictedGrid, currentGrid, fireOrigin) {
 }
 
 function buildDeploymentPath(start, target, grid) {
-  const size = grid.length;
-  const steps = Math.max(Math.abs(target.x - start.x), Math.abs(target.y - start.y));
-  if (steps === 0) return [[start.x, start.y]];
-  const path = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    path.push([
-      clamp(Math.round(start.x + (target.x - start.x) * t), 0, size - 1),
-      clamp(Math.round(start.y + (target.y - start.y) * t), 0, size - 1),
-    ]);
-  }
-  return path;
+  return findWalkablePath(grid, start, target);
 }
 
 function nearestSupply(grid, position, tankers) {
@@ -376,22 +365,33 @@ function candidatePoolFor(squad, index, grid, fireOrigin, fireline, tankers) {
 }
 
 function normaliseSquads(resources) {
-  const roster = Array.isArray(resources?.squads) && resources.squads.length
-    ? resources.squads
-    : SQUAD_ROSTER;
-  const count = clamp(Number(resources?.squadCount ?? roster.length), 1, 4);
-  return roster.slice(0, count).map((squad, i) => ({
+  const supplied = Array.isArray(resources?.squads) ? resources.squads : null;
+  const parsedCount = Number(resources?.squadCount ?? supplied?.length ?? 0);
+  const count = Number.isFinite(parsedCount) ? Math.max(0, Math.floor(parsedCount)) : 0;
+  return Array.from({ length: count }, (_, i) => ({
     ...SQUAD_ROSTER[i % SQUAD_ROSTER.length],
-    ...squad,
+    ...(supplied?.[i] || {}),
+    id: supplied?.[i]?.id || SQUAD_ROSTER[i]?.id || `Field Unit ${i + 1}`,
     index: i,
   }));
 }
 
 function normaliseTankerCount(resources) {
-  return clamp(Number(resources?.waterTankers ?? resources?.tankerCount ?? 2), 1, 3);
+  return Math.max(
+    0,
+    Math.floor(Number(resources?.waterTankers ?? resources?.tankerCount ?? 0) || 0),
+  );
 }
 
-function assignmentFromCandidate(squad, candidate, grid, fireOrigin, tankers, index) {
+function assignmentFromCandidate(
+  squad,
+  candidate,
+  grid,
+  fireOrigin,
+  tankers,
+  index,
+  deploymentOrigin = fireOrigin,
+) {
   const position = { x: candidate.x, y: candidate.y };
   const route = findSafeRoute(grid, position);
   const supply = nearestSupply(grid, position, tankers);
@@ -406,7 +406,7 @@ function assignmentFromCandidate(squad, candidate, grid, fireOrigin, tankers, in
     position,
     positionLatLon: gridToLatLon(position.x, position.y, grid.length),
     targetCell,
-    deploymentPath: buildDeploymentPath(fireOrigin, position, grid),
+    deploymentPath: buildDeploymentPath(deploymentOrigin, position, grid),
     escapeRoute: route.path,
     safeEscapeRoute: route.path,
     escapeTargetType: route.targetType,
@@ -424,14 +424,19 @@ function assignmentFromCandidate(squad, candidate, grid, fireOrigin, tankers, in
   };
 }
 
-function assignSquads(squads, grid, fireOrigin, fireline, tankers) {
+function assignSquads(squads, grid, fireOrigin, fireline, tankers, deploymentOrigin = fireOrigin) {
   const used = [];
   const assignments = [];
 
   squads.forEach((squad, index) => {
     const options = candidatePoolFor(squad, index, grid, fireOrigin, fireline, tankers)
       .slice(0, 80)
-      .map((c) => ({ ...c, position: { x: c.x, y: c.y } }));
+      .map((c) => ({
+        ...c,
+        position: { x: c.x, y: c.y },
+        deploymentPath: buildDeploymentPath(deploymentOrigin, { x: c.x, y: c.y }, grid),
+      }))
+      .filter((candidate) => candidate.deploymentPath.length > 0);
     let chosen = pickCandidate(options.slice(0, 16), used, 3);
 
     // Prefer a crew position whose own A* escape route is not already in TRAP.
@@ -449,7 +454,15 @@ function assignSquads(squads, grid, fireOrigin, fireline, tankers) {
       chosen = { ...fallback, position: fallback, cell: cellAt(grid, fallback.x, fallback.y) };
     }
 
-    const assignment = assignmentFromCandidate(squad, chosen, grid, fireOrigin, tankers, index);
+    const assignment = assignmentFromCandidate(
+      squad,
+      chosen,
+      grid,
+      fireOrigin,
+      tankers,
+      index,
+      deploymentOrigin,
+    );
 
     // Collision guard: nudge a coincident assignment into its own sector.
     if (used.some((p) => chebyshev(p, assignment.position) < 2)) {
@@ -464,6 +477,7 @@ function assignSquads(squads, grid, fireOrigin, fireline, tankers) {
         fireOrigin,
         tankers,
         index,
+        deploymentOrigin,
       );
       used.push(nudged);
       assignments.push(adjusted);
@@ -503,13 +517,14 @@ export function optimizeDeployment(grid, fireOrigin, resources = {}) {
     ? resources.predictedGrid
     : grid;
   const squads = normaliseSquads(resources);
+  const deploymentOrigin = resources.deploymentOrigin || fireOrigin;
   const fireline = buildFireline(predictedGrid, grid, fireOrigin);
   const seedPositions = squads.map((squad, i) => ({
     x: clamp((fireOrigin.x + (i - 1) * 5), 0, grid.length - 1),
     y: clamp(fireOrigin.y - 4 - i, 0, grid.length - 1),
   }));
   const tankers = buildTankers(grid, seedPositions, normaliseTankerCount(resources));
-  const assignments = assignSquads(squads, grid, fireOrigin, fireline, tankers);
+  const assignments = assignSquads(squads, grid, fireOrigin, fireline, tankers, deploymentOrigin);
 
   const covered = new Set();
   assignments.forEach((squad) => {
@@ -524,6 +539,7 @@ export function optimizeDeployment(grid, fireOrigin, resources = {}) {
 
   return {
     fireOrigin: { x: fireOrigin.x, y: fireOrigin.y },
+    deploymentOrigin: { ...deploymentOrigin },
     fireline,
     firelineTargets: fireline.map((p) => ({ x: p.x, y: p.y })),
     squads: assignments,
@@ -541,7 +557,7 @@ export function optimizeDeployment(grid, fireOrigin, resources = {}) {
 /**
  * Recompute one squad's route and supply distances after a field D-Pad move.
  */
-export function refreshSquadAssignment(plan, squadId, position, grid) {
+export function refreshSquadAssignment(plan, squadId, position, grid, routeOptions = {}) {
   const squad = plan?.squads?.find((s) => s.squadId === squadId);
   if (!squad || !Array.isArray(grid)) return plan;
 
@@ -549,14 +565,14 @@ export function refreshSquadAssignment(plan, squadId, position, grid) {
     x: clamp(Math.round(position?.x ?? squad.position.x), 0, grid.length - 1),
     y: clamp(Math.round(position?.y ?? squad.position.y), 0, grid.length - 1),
   };
-  const route = findSafeRoute(grid, pos);
+  const route = findSafeRoute(grid, pos, routeOptions);
   const supply = nearestSupply(grid, pos, plan.tankers || []);
   const updated = {
     ...squad,
     position: pos,
     positionLatLon: gridToLatLon(pos.x, pos.y, grid.length),
     targetCell: cellAt(grid, pos.x, pos.y),
-    deploymentPath: buildDeploymentPath(plan.fireOrigin, pos, grid),
+    deploymentPath: buildDeploymentPath(plan.deploymentOrigin || plan.fireOrigin, pos, grid),
     escapeRoute: route.path,
     safeEscapeRoute: route.path,
     escapeTargetType: route.targetType,
@@ -564,6 +580,10 @@ export function refreshSquadAssignment(plan, squadId, position, grid) {
     escapeDistanceMeters: route.distanceMeters,
     escapeAlertLevel: route.alertLevel,
     escapeStatus: escapeStatusFor(route.alertLevel),
+    safetyStatus: route.safetyStatus,
+    estimatedFireArrivalMinutes: route.estimatedFireArrivalMinutes ?? null,
+    estimatedEvacuationTimeMinutes: route.estimatedEvacuationTimeMinutes ?? null,
+    safetyMarginMinutes: route.safetyMarginMinutes ?? null,
     waterDistanceMeters: supply.waterDistanceMeters,
     tankerDistanceMeters: supply.tankerDistanceMeters,
     assignedTanker: supply.tanker ? supply.tanker.name : null,
@@ -579,13 +599,61 @@ export function refreshSquadAssignment(plan, squadId, position, grid) {
   };
 }
 
+export function refreshTankerPositions(plan, positions, grid) {
+  if (!plan || !Array.isArray(grid) || !positions || !Object.keys(positions).length) return plan;
+  const tankers = (plan.tankers || []).map((tanker) => {
+    const requested = positions[tanker.id];
+    if (!requested) return tanker;
+    const pos = {
+      x: clamp(Math.round(requested.x ?? tanker.x), 0, grid[0].length - 1),
+      y: clamp(Math.round(requested.y ?? tanker.y), 0, grid.length - 1),
+    };
+    const cell = cellAt(grid, pos.x, pos.y);
+    const roadAccessible = cell?.fuel === 'safe_exit' || (pos.y === grid.length - 3 && cell?.fuel !== 'water');
+    return {
+      ...tanker,
+      ...pos,
+      cell,
+      latLon: gridToLatLon(pos.x, pos.y, grid.length),
+      access: roadAccessible ? (cell?.fuel === 'safe_exit' ? 'safe_exit_road_node' : 'road_node') : 'manual_position',
+    };
+  });
+  const squads = (plan.squads || []).map((squad) => {
+    const supply = nearestSupply(grid, squad.position, tankers);
+    return {
+      ...squad,
+      waterDistanceMeters: supply.waterDistanceMeters,
+      tankerDistanceMeters: supply.tankerDistanceMeters,
+      assignedTanker: supply.tanker?.name || null,
+    };
+  });
+  tankers.forEach((tanker) => {
+    tanker.nearestCrewMeters = squads.length
+      ? Math.round(Math.min(...squads.map((squad) => gridDistanceMeters(squad.position, tanker, grid.length))))
+      : 0;
+  });
+  const tankerRoadNodesOnly = tankers.every(
+    (tanker) => tanker.cell && (tanker.cell.fuel === 'safe_exit' || (tanker.y === grid.length - 3 && tanker.cell.fuel !== 'water')),
+  );
+  return {
+    ...plan,
+    tankers,
+    squads,
+    assignments: squads,
+    constraints: plan.constraints
+      ? { ...plan.constraints, tankerRoadNodesOnly }
+      : plan.constraints,
+    generatedAt: new Date().toISOString(),
+  };
+}
+
 export function createSquadPacket(plan, squadId) {
   const squad = plan?.squads?.find((s) => s.squadId === squadId) || plan?.squads?.[0];
   if (!squad) return null;
 
   return {
     v: 1,
-    app: 'VanRakshak Edge',
+    app: 'Fire OFF',
     mode: 'FIELD_SQUAD_OFFLINE',
     squad: squad.squadId,
     sector: squad.sector,
