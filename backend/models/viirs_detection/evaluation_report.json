@@ -1,0 +1,33 @@
+{
+    "selected_model": "Gradient Boosting",
+    "training_period": "2012-2022",
+    "testing_period": "2023-2025",
+    "training_records": 4018,
+    "testing_records": 1096,
+    "evaluation_threshold": 0.5,
+    "test_average_precision": 0.7856040863950047,
+    "test_precision": 0.7938931297709924,
+    "test_recall": 0.6046511627906976,
+    "test_f1": 0.6864686468646864,
+    "test_balanced_accuracy": 0.7877151917849592,
+    "confusion_matrix": [
+        [
+            897,
+            27
+        ],
+        [
+            68,
+            104
+        ]
+    ],
+    "cv_average_precision": {
+        "Logistic Regression": 0.6605279396219511,
+        "Random Forest": 0.6567661089550153,
+        "Gradient Boosting": 0.6633349910065108
+    },
+    "target": "satellite_detection_observed",
+    "target_interpretation": "Recorded VIIRS satellite detection, not confirmed wildfire occurrence.",
+    "provenance": "HISTORICAL",
+    "artifact_provenance_note": "Committed historical VIIRS detection-pattern artifact. The training CSV (data/processed/viirs_detection_training.csv) is not bundled in this checkout, so these numbers are retained artifact reports and were not independently recomputed here.",
+    "metrics_interpretation": "Holdout metrics at default threshold 0.5. Selected-threshold (0.35) metrics are stored in threshold_config.json."
+}

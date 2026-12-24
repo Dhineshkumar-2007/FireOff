@@ -1,12 +1,38 @@
 ﻿/**
- * [MEMBER 2] Cost-Weighted A* Safe Escape Pathfinding
+ * Cost-Weighted A* Safe Escape Pathfinding
  *
  * 8-directional A* over a 40x40 Nilgiri grid (100m/cell).
  * Routes from ranger position to nearest safe_exit; falls back to water
  * if no safe_exit is reachable.
+ *
+ * Safety rules:
+ * - Shared slope-aware walking speed (~60 m/min flat).
+ * - Real summed path distance (100 m cardinal, ~141 m diagonal).
+ * - Fire arrival is checked at every cell along the route with a configurable
+ *   safety margin (default 10 minutes).
+ * - SAFE is only reported for a verified route to a safe_exit whose every
+ *   cell clears the hazard margin. Water fallback and no-route outcomes are
+ *   never SAFE.
  */
 
-const CELL_M = 100;
+import {
+  DEFAULT_SAFETY_MARGIN_MIN,
+  EVACUATION_CELL_SIZE_M,
+  FLAT_WALKING_SPEED_M_PER_MIN,
+  evacuationTimingForPath,
+  pathDistanceMeters,
+  walkingSpeedMPerMin,
+} from './evacuation.js';
+
+export {
+  DEFAULT_SAFETY_MARGIN_MIN,
+  FLAT_WALKING_SPEED_M_PER_MIN,
+  evacuationTimingForPath,
+  pathDistanceMeters,
+  walkingSpeedMPerMin,
+};
+
+const CELL_M = EVACUATION_CELL_SIZE_M;
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -232,7 +258,7 @@ function computeBearingDeg(from, to) {
   return (bearing + 360) % 360;
 }
 
-function computeAlertLevel(grid, rangerPos) {
+function computeLocalAlertLevel(grid, rangerPos) {
   const { x, y } = rangerPos;
   const current = cellAt(grid, x, y);
   if (!current) return 'TRAP';
@@ -262,57 +288,308 @@ function computeAlertLevel(grid, rangerPos) {
   return 'SAFE';
 }
 
+function round1(value) {
+  return Math.round(Number(value) * 10) / 10;
+}
+
+function round2(value) {
+  return Math.round(Number(value) * 100) / 100;
+}
+
+/**
+ * Evaluate the hazard arrival margin at every cell along a path.
+ * `null` in the arrival grid means no modelled arrival inside the planning
+ * horizon (or non-burnable), so it does not reduce the margin. A route is
+ * SAFE only when at least one finite arrival was evaluated and every finite
+ * cell arrival leaves at least `safetyMarginMin` minutes after the ranger
+ * reaches that cell.
+ */
+function assessPathHazard(path, cumulativeMinutes, hazardArrivalGrid, safetyMarginMin) {
+  let sawFiniteArrival = false;
+  let worstMargin = Infinity;
+  let worstCell = null;
+  let destinationArrival = null;
+
+  for (let i = 0; i < path.length; i += 1) {
+    const [x, y] = path[i];
+    const raw = hazardArrivalGrid?.[y]?.[x];
+    const arrival = raw === null || raw === undefined ? null : Number(raw);
+    const finiteArrival = Number.isFinite(arrival) ? arrival : null;
+    if (i === path.length - 1) destinationArrival = finiteArrival;
+    if (finiteArrival === null) continue;
+
+    sawFiniteArrival = true;
+    const reachTime = Number.isFinite(cumulativeMinutes?.[i]) ? cumulativeMinutes[i] : 0;
+    const margin = finiteArrival - reachTime;
+    if (margin < worstMargin) {
+      worstMargin = margin;
+      worstCell = { x, y, arrivalMinutes: finiteArrival, reachMinutes: round2(reachTime) };
+    }
+  }
+
+  let safetyStatus = 'UNKNOWN';
+  if (sawFiniteArrival) {
+    if (worstMargin <= 0) safetyStatus = 'UNSAFE';
+    else if (worstMargin < safetyMarginMin) safetyStatus = 'WARNING';
+    else safetyStatus = 'SAFE';
+  }
+
+  return {
+    safetyStatus,
+    safetyMarginMinutes: sawFiniteArrival ? round2(worstMargin) : null,
+    estimatedFireArrivalMinutes: destinationArrival,
+    worstCell,
+  };
+}
+
+function evaluateRouteSafety({
+  path,
+  grid,
+  targetType,
+  hazardArrivalGrid,
+  walkingSpeedMPerMinOverride = null,
+  safetyMarginMin = DEFAULT_SAFETY_MARGIN_MIN,
+}) {
+  const timing = evacuationTimingForPath(path, grid, {
+    walkingSpeedMPerMin: walkingSpeedMPerMinOverride,
+  });
+  const distanceMeters = pathDistanceMeters(path, CELL_M);
+  const estimatedEvacuationTimeMinutes =
+    timing.totalMinutes === null ? null : round2(timing.totalMinutes);
+
+  if (!hazardArrivalGrid || !Array.isArray(path) || !path.length) {
+    return {
+      safetyStatus: 'UNKNOWN',
+      safetyMarginMinutes: null,
+      estimatedEvacuationTimeMinutes,
+      estimatedFireArrivalMinutes: null,
+      cumulativeMinutes: timing.cumulativeMinutes,
+      distanceMeters,
+      worstCell: null,
+    };
+  }
+
+  const hazard = assessPathHazard(
+    path,
+    timing.cumulativeMinutes,
+    hazardArrivalGrid,
+    safetyMarginMin,
+  );
+
+  // Only safe_exit is a verified escape destination. Water is a secondary
+  // refuge and no-route is never verified, so neither may report SAFE.
+  let safetyStatus = hazard.safetyStatus;
+  if (targetType !== 'safe_exit' && safetyStatus === 'SAFE') {
+    safetyStatus = 'WARNING';
+  }
+
+  return {
+    safetyStatus,
+    safetyMarginMinutes: hazard.safetyMarginMinutes,
+    estimatedEvacuationTimeMinutes,
+    estimatedFireArrivalMinutes: hazard.estimatedFireArrivalMinutes,
+    cumulativeMinutes: timing.cumulativeMinutes,
+    distanceMeters,
+    worstCell: hazard.worstCell,
+  };
+}
+
+function resolveWalkingSpeedOverride(options) {
+  const speed = Number(options?.walkingSpeedMPerMin);
+  return Number.isFinite(speed) && speed > 0 ? speed : null;
+}
+
+function resolveSafetyMargin(options) {
+  const margin = Number(options?.safetyMarginMin);
+  return Number.isFinite(margin) && margin >= 0 ? margin : DEFAULT_SAFETY_MARGIN_MIN;
+}
+
+function nonSafeAlert(alertLevel) {
+  if (alertLevel === 'TRAP') return 'TRAP';
+  return 'WARNING';
+}
+
 /**
  * Find the safest/nearest escape route for a ranger.
  *
  * @param {Array<Array<object>>} grid - 40x40 grid (from createNilgiriGrid/simulateFire)
  * @param {{x:number,y:number}} rangerPos - ranger position
- * @returns {{ path: Array<[number,number]>, nextBearing: number, distanceMeters: number, alertLevel: 'SAFE'|'WARNING'|'TRAP', targetType: 'safe_exit'|'water'|'none' }}
+ * @param {Object} [options]
+ * @param {number} [options.walkingSpeedMPerMin] - optional fixed speed override
+ * @param {number} [options.safetyMarginMin] - safety margin in minutes
+ * @param {Array<Array<number|null>>} [options.hazardArrivalGrid] - estimated fire arrival
+ *   minutes per cell (from simulation arrival_time_min). null = not modelled within horizon.
+ * @returns {{ path: Array<[number,number]>, nextBearing: number, distanceMeters: number, alertLevel: 'SAFE'|'WARNING'|'TRAP', targetType: 'safe_exit'|'water'|'none', estimatedEvacuationTimeMinutes: number|null, estimatedFireArrivalMinutes: number|null, safetyStatus: 'SAFE'|'WARNING'|'UNSAFE'|'UNKNOWN', safetyMarginMinutes: number|null }}
  */
-export function findSafeRoute(grid, rangerPos) {
+export function findSafeRoute(grid, rangerPos, options = {}) {
   const size = grid?.length ?? 0;
   const start = {
     x: clamp(Math.round(rangerPos?.x ?? 0), 0, Math.max(0, size - 1)),
     y: clamp(Math.round(rangerPos?.y ?? 0), 0, Math.max(0, size - 1)),
   };
 
+  const walkingSpeedOverride = resolveWalkingSpeedOverride(options);
+  const safetyMargin = resolveSafetyMargin(options);
+  const hazardArrivalGrid = options.hazardArrivalGrid || null;
+
   const startCell = cellAt(grid, start.x, start.y);
   const safeExits = collectTargets(grid, (c) => isSafeExit(c));
   const waterCells = collectTargets(grid, (c) => isWater(c));
 
   // Prefer nearest safe_exit. If none reachable, fall back to nearest water.
+  // Water is treated as a secondary refuge — only safe_exit is a verified destination.
   let result = astarToTargets(grid, start, safeExits, 'safe_exit');
   if (!result) {
     result = astarToTargets(grid, start, waterCells, 'water');
   }
 
-  // Fallback: no reachable target (should be rare) — stay put.
+  // Fallback: no reachable target — stay put, report UNKNOWN safety and never SAFE.
   if (!result) {
-    const alertLevel = computeAlertLevel(grid, start);
+    const localAlert = computeLocalAlertLevel(grid, start);
     return {
       path: [[start.x, start.y]],
       nextBearing: 0,
       distanceMeters: 0,
-      alertLevel,
+      alertLevel: nonSafeAlert(localAlert),
       targetType: 'none',
+      estimatedEvacuationTimeMinutes: null,
+      estimatedFireArrivalMinutes: null,
+      safetyStatus: 'UNKNOWN',
+      safetyMarginMinutes: null,
+      cumulativeMinutes: [0],
+      verified: false,
+      worstCell: null,
     };
   }
 
   const path = result.path;
   const nextWaypoint = path.length > 1 ? { x: path[1][0], y: path[1][1] } : { x: start.x, y: start.y };
   const nextBearing = Math.round(computeBearingDeg(start, nextWaypoint) * 100) / 100;
-  const distanceMeters = path.length * CELL_M;
-  const alertLevel = computeAlertLevel(grid, start);
+  const localAlert = computeLocalAlertLevel(grid, start);
 
-  // If the ranger is standing in active fire, force TRAP.
-  const forcedAlertLevel =
-    startCell && startCell.fireRisk > 0.6 ? 'TRAP' : alertLevel;
+  const assessed = evaluateRouteSafety({
+    path,
+    grid,
+    targetType: result.targetType,
+    hazardArrivalGrid,
+    walkingSpeedMPerMinOverride: walkingSpeedOverride,
+    safetyMarginMin: safetyMargin,
+  });
+
+  // If the ranger is standing in active fire, force TRAP alert level.
+  let alertLevel;
+  if (startCell && startCell.fireRisk > 0.6) {
+    alertLevel = 'TRAP';
+  } else if (localAlert === 'TRAP') {
+    alertLevel = 'TRAP';
+  } else if (assessed.safetyStatus === 'SAFE' && result.targetType === 'safe_exit') {
+    alertLevel = localAlert === 'WARNING' ? 'WARNING' : 'SAFE';
+  } else {
+    alertLevel = 'WARNING';
+  }
 
   return {
     path,
     nextBearing,
-    distanceMeters,
-    alertLevel: forcedAlertLevel,
+    distanceMeters: round1(assessed.distanceMeters),
+    alertLevel,
     targetType: result.targetType,
+    estimatedEvacuationTimeMinutes: assessed.estimatedEvacuationTimeMinutes,
+    estimatedFireArrivalMinutes: assessed.estimatedFireArrivalMinutes,
+    safetyStatus: assessed.safetyStatus,
+    safetyMarginMinutes: assessed.safetyMarginMinutes,
+    cumulativeMinutes: assessed.cumulativeMinutes,
+    verified: assessed.safetyStatus === 'SAFE' && result.targetType === 'safe_exit',
+    worstCell: assessed.worstCell,
+  };
+}
+
+function cumulativeFromRoute(routeResult, path, timing, options) {
+  if (
+    Array.isArray(routeResult?.cumulativeMinutes) &&
+    routeResult.cumulativeMinutes.length === path.length &&
+    !resolveWalkingSpeedOverride(options)
+  ) {
+    return routeResult.cumulativeMinutes;
+  }
+  if (options.grid) {
+    return evacuationTimingForPath(path, options.grid, {
+      walkingSpeedMPerMin: resolveWalkingSpeedOverride(options),
+    }).cumulativeMinutes;
+  }
+  // Fall back to proportional distance along the path at the route's average pace.
+  const timingFallback = evacuationTimingForPath(path, null, {
+    walkingSpeedMPerMin: resolveWalkingSpeedOverride(options),
+  });
+  return timingFallback.cumulativeMinutes;
+}
+
+/**
+ * Assess the safety of a previously computed route using time-aware comparison.
+ * Checks fire arrival at every cell along the route with the configured margin.
+ *
+ * @param {Object} routeResult - output of findSafeRoute
+ * @param {Object} [options]
+ * @param {Array<Array<object>>} [options.grid] - terrain grid for slope-aware timing
+ * @param {number} [options.walkingSpeedMPerMin]
+ * @param {number} [options.safetyMarginMin]
+ * @param {Array<Array<number|null>>} [options.hazardArrivalGrid]
+ * @returns {{ safetyStatus: 'SAFE'|'WARNING'|'UNSAFE'|'UNKNOWN', safetyMarginMinutes: number|null, estimatedEvacuationTimeMinutes: number|null, estimatedFireArrivalMinutes: number|null }}
+ */
+export function assessRouteSafety(routeResult, options = {}) {
+  const path = Array.isArray(routeResult?.path) && routeResult.path.length
+    ? routeResult.path
+    : null;
+  const safetyMargin = resolveSafetyMargin(options);
+  const hazardArrivalGrid = options.hazardArrivalGrid || null;
+
+  if (!path) {
+    return {
+      safetyStatus: 'UNKNOWN',
+      safetyMarginMinutes: null,
+      estimatedEvacuationTimeMinutes: null,
+      estimatedFireArrivalMinutes: null,
+    };
+  }
+
+  const timing = options.grid
+    ? evacuationTimingForPath(path, options.grid, {
+        walkingSpeedMPerMin: resolveWalkingSpeedOverride(options),
+      })
+    : evacuationTimingForPath(path, null, {
+        walkingSpeedMPerMin: resolveWalkingSpeedOverride(options),
+      });
+  const cumulativeMinutes = cumulativeFromRoute(routeResult, path, timing, options);
+  const distanceMeters = pathDistanceMeters(path, CELL_M);
+  const estimatedEvacuationTimeMinutes =
+    timing.totalMinutes === null ? null : round2(timing.totalMinutes);
+  const estimatedFireArrivalMinutes =
+    routeResult?.estimatedFireArrivalMinutes ?? null;
+
+  if (!hazardArrivalGrid) {
+    return {
+      safetyStatus: 'UNKNOWN',
+      safetyMarginMinutes: null,
+      estimatedEvacuationTimeMinutes,
+      estimatedFireArrivalMinutes: null,
+    };
+  }
+
+  const hazard = assessPathHazard(path, cumulativeMinutes, hazardArrivalGrid, safetyMargin);
+  let safetyStatus = hazard.safetyStatus;
+  if (
+    routeResult?.targetType &&
+    routeResult.targetType !== 'safe_exit' &&
+    safetyStatus === 'SAFE'
+  ) {
+    safetyStatus = 'WARNING';
+  }
+
+  return {
+    safetyStatus,
+    safetyMarginMinutes: hazard.safetyMarginMinutes,
+    estimatedEvacuationTimeMinutes,
+    estimatedFireArrivalMinutes:
+      hazard.estimatedFireArrivalMinutes ?? estimatedFireArrivalMinutes,
   };
 }

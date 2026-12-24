@@ -6,12 +6,20 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test tests/frontend/provenance.test.mjs tests/frontend/smsParser.test.mjs tests/frontend/featureRecords.test.mjs"
   },
   "dependencies": {
+    "@protomaps/basemaps": "^5.7.2",
+    "@tensorflow/tfjs": "^4.22.0",
+    "leaflet": "^1.9.4",
     "lucide-react": "^0.460.0",
+    "maplibre-gl": "^5.24.2",
+    "pmtiles": "^4.5.0",
+    "qrcode.react": "^4.2.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "react-leaflet": "^4.2.1"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",

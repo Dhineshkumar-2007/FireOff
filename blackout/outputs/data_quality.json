@@ -1,0 +1,41 @@
+{
+  "core_reference/terrain": {
+    "rows": 4186,
+    "duplicates_removed": 90,
+    "feet_converted": 180,
+    "invalid_elevation": 0,
+    "missing_elevation": 0,
+    "invalid_fuel_density": 70,
+    "missing_fuel_density": 0,
+    "invalid_fuel_moisture": 0,
+    "missing_fuel_moisture": 130
+  },
+  "weather_packets": {
+    "rows": 4087,
+    "duplicates_removed": 171,
+    "invalid_wind_speed": 174,
+    "missing_wind_speed": 177,
+    "invalid_wind_from_deg": 186,
+    "missing_wind_from_deg": 157,
+    "invalid_temp_c": 56,
+    "missing_temp_c": 192,
+    "invalid_humidity_pct": 156,
+    "missing_humidity_pct": 159
+  },
+  "thermal_packets": {
+    "rows": 60533,
+    "duplicates_removed": 1354,
+    "invalid_value": 3089,
+    "missing_value": 1923
+  },
+  "core_reference/historical_transitions": {
+    "rows": 12120,
+    "duplicates_removed": 120,
+    "invalid_moisture": 0,
+    "missing_moisture": 300
+  },
+  "core_reference/resources": {
+    "rows": 6,
+    "duplicates_removed": 0
+  }
+}

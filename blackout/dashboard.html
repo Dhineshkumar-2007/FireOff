@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FireOff Mission 01</title>
+<style>body{background:#111;color:#eee;font:14px system-ui,sans-serif;margin:16px}canvas{width:min(46vw,512px);min-width:300px;image-rendering:pixelated}
+.r{display:flex;gap:16px;flex-wrap:wrap}select,button,input{margin:4px 8px 4px 0}td,th{padding:3px 10px;text-align:right}small{color:#aaa}</style>
+<h2>FireOff: 64×64 containment replay</h2>
+<select id="sc"></select><button id="play">Play</button><input id="t" type="range" min="0" max="71" value="0"><span id="clk"></span>
+<div class="r"><div><b>Baseline (nearest unit)</b><br><canvas id="a" width="512" height="512"></canvas></div><div><b>Optimized (downwind containment line)</b><br><canvas id="b" width="512" height="512"></canvas></div></div>
+<small>Red burning · brown burned · blue firebreak · grey rock · white dots units. One simulated run (seed 500); the table shows the mean of all paired runs. North is up.</small>
+<table id="tb"></table>
+<h3>Blind-scenario forecast</h3><select id="fk"></select><select id="layer"><option value="burn">P(burning now)</option><option value="next">P(newly affected in 60 min)</option></select><br><canvas id="f" width="512" height="512"></canvas>
+<script>
+const D=/*DATA*/null,$=i=>document.getElementById(i);
+function cell(g,i,c){g.fillStyle=c;g.fillRect((i%64)*8,(63-Math.floor(i/64))*8,8,8)}
+function draw(){const s=$('sc').value,t=+$('t').value;$('clk').textContent='t = '+(t+1)*10+' min';
+ [['a','baseline'],['b','optimized']].forEach(([id,k])=>{const g=$(id).getContext('2d'),f=D.replays[s][k][t];
+  for(let i=0;i<4096;i++)cell(g,i,D.rock[i]?'#777':['#1d3b22','#ff3b1f','#6b3a1f','#3aa0ff'][+f.s[i]]);
+  g.fillStyle='#fff';f.u.forEach(p=>{g.beginPath();g.arc((p%64)*8+4,(63-Math.floor(p/64))*8+4,5,0,7);g.fill()})});}
+function table(){const e=D.eval[$('sc').value];$('tb').innerHTML='<tr><th></th><th>Burned ha</th><th>Travel km</th><th>Line cells</th><th>Contained runs</th></tr>'+['no_action','baseline','optimized'].map(k=>`<tr><th>${k}</th><td>${e[k].burned_ha_mean.toFixed(0)} ± ${e[k].burned_ha_std.toFixed(0)}</td><td>${e[k].travel_km_mean.toFixed(1)}</td><td>${e[k].line_cells_mean.toFixed(0)}</td><td>${e[k].contained_runs}</td></tr>`).join('')}
+function fmap(){const m=D.forecasts[$('fk').value][$('layer').value],g=$('f').getContext('2d');m.forEach((v,i)=>cell(g,i,D.rock[i]?'#777':`rgb(${30+v*2.2},${50+v*.8},40)`))}
+for(const k in D.replays)$('sc').add(new Option(k));for(const k in D.forecasts)$('fk').add(new Option(k));
+$('sc').onchange=()=>{draw();table()};$('t').oninput=draw;$('fk').onchange=$('layer').onchange=fmap;
+let h;$('play').onclick=()=>{if(h){clearInterval(h);h=null;return}h=setInterval(()=>{$('t').value=(+$('t').value+1)%72;draw()},150)};
+draw();table();fmap();
+</script>

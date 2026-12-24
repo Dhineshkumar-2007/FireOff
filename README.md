@@ -2,6 +2,14 @@
 
 An offline-first Progressive Web App (PWA) that turns Forest Survey of India (FSI) SMS alerts into live, terrain-aware fire spread projections and hands-free safe escape routes in the Nilgiris.
 
+## Mission 01 (competition datasets, 64×64 grid)
+```bash
+pip install -r requirements.txt
+python -m blackout.run      # rebuilds forecasts, evaluation and public/mission01.json
+npm install && npm run dev  # open the "Mission 01" tab
+```
+Method and limitations: `blackout/README.md`. The Mudumalai-04 views are a separate 40×40 field demo and do not use the competition data.
+
 ## Quick Start
 ```bash
 npm install

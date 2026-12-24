@@ -7,7 +7,14 @@
  */
 
 function canVibrate() {
-  return typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function';
+  if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') {
+    return false;
+  }
+  // Chromium blocks navigator.vibrate() before any user gesture and logs a
+  // console error. Skip the doomed call until the ranger has interacted.
+  const activation = navigator.userActivation;
+  if (activation && !activation.hasBeenActive) return false;
+  return true;
 }
 
 function canSpeak() {
@@ -39,27 +46,41 @@ function formatDistance(distanceMeters) {
   return `${d} meters`;
 }
 
+function normalizeAlertLevel(alertLevel) {
+  if (alertLevel === 'TRAP' || alertLevel === 'WARNING' || alertLevel === 'UNKNOWN') {
+    return alertLevel;
+  }
+  if (alertLevel === 'SAFE') return 'SAFE';
+  return 'UNKNOWN';
+}
+
 function buildMessage(alertLevel, nextBearing, distanceMeters) {
+  const level = normalizeAlertLevel(alertLevel);
   const bearing = normalizeBearing(nextBearing);
   const distanceText = formatDistance(distanceMeters);
 
-  if (alertLevel === 'TRAP') {
+  if (level === 'TRAP') {
     return `Danger. Steep ravine trap ahead. Turn to bearing ${bearing} degrees, ${distanceText} to safe exit.`;
   }
 
-  if (alertLevel === 'WARNING') {
+  if (level === 'WARNING') {
     return `Warning. Fire or embers nearby. Proceed to bearing ${bearing} degrees, ${distanceText} to safer ground.`;
+  }
+
+  if (level === 'UNKNOWN') {
+    return `Route safety unverified. Do not proceed on this bearing without confirming a safe escape route. Bearing ${bearing} degrees, ${distanceText} to nearest designated exit.`;
   }
 
   return `Route clear. Continue to bearing ${bearing} degrees, ${distanceText} to safe exit.`;
 }
 
 function vibrationPatternForLevel(alertLevel) {
-  if (alertLevel === 'TRAP') {
+  const level = normalizeAlertLevel(alertLevel);
+  if (level === 'TRAP') {
     // Urgent pulse
     return [800, 200, 800, 200, 1200];
   }
-  if (alertLevel === 'WARNING') {
+  if (level === 'WARNING' || level === 'UNKNOWN') {
     return [300, 150, 300];
   }
   // SAFE: short confirmation pulse (non-intrusive)
@@ -110,7 +131,7 @@ function speak(text, { rate = 1, pitch = 1, volume = 1 } = {}) {
  * @returns {{ alertLevel: string, message: string, vibrated: boolean, spoken: boolean }}
  */
 export function triggerRangerAlert(alertLevel, nextBearing, distanceMeters, options = {}) {
-  const level = alertLevel === 'TRAP' || alertLevel === 'WARNING' ? alertLevel : 'SAFE';
+  const level = normalizeAlertLevel(alertLevel);
   const message = buildMessage(level, nextBearing, distanceMeters);
 
   const shouldVibrate = options.vibrate !== false;
@@ -148,4 +169,5 @@ export const _alertsInternals = {
   vibrationPatternForLevel,
   normalizeBearing,
   normalizeDistanceMeters,
+  normalizeAlertLevel,
 };

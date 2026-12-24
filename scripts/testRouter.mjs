@@ -1,6 +1,6 @@
 ﻿import { createNilgiriGrid } from '../src/data/nilgiriGrid.js';
 import { simulateFire } from '../src/engine/firePhysics.js';
-import { findSafeRoute } from '../src/engine/safeRouter.js';
+import { findSafeRoute, assessRouteSafety } from '../src/engine/safeRouter.js';
 import { parseFsiSms } from '../src/utils/smsParser.js';
 import { triggerRangerAlert, _alertsInternals } from '../src/utils/alerts.js';
 
@@ -48,7 +48,7 @@ function summarizePath(path) {
 }
 
 // --- SMS parser checks ---
-const sampleSms = 'FSI Fire Alert: Lat 11.4102, Lon 76.6950, Nilgiris North';
+const sampleSms = 'FSI Fire Alert: Lat 11.6114, Lon 76.4752, Mudumalai North';
 const parsed = parseFsiSms(sampleSms);
 console.log('=== SMS Parser ===');
 console.log('Input:', sampleSms);
@@ -56,16 +56,17 @@ console.log('Parsed:', parsed);
 assert(parsed.isValid === true, 'sample SMS should be valid');
 assert(Number.isInteger(parsed.x) && parsed.x >= 0 && parsed.x <= 39, 'parsed.x in range');
 assert(Number.isInteger(parsed.y) && parsed.y >= 0 && parsed.y <= 39, 'parsed.y in range');
-assert(parsed.rawLat === 11.4102, 'rawLat parsed');
-assert(parsed.rawLon === 76.695, 'rawLon parsed');
+assert(parsed.x === 20 && parsed.y === 28, `sample SMS maps to (20,28), got (${parsed.x},${parsed.y})`);
+assert(parsed.rawLat === 11.6114, 'rawLat parsed');
+assert(parsed.rawLon === 76.4752, 'rawLon parsed');
 
 const oob = parseFsiSms('FSI Fire Alert: Lat 11.5000, Lon 76.9000, Outside');
 console.log('Out-of-bounds parsed:', oob);
 assert(oob.isValid === false, 'out-of-bounds should be invalid');
-assert(oob.x === 20 && oob.y === 28, 'out-of-bounds fallback should be (20,28)');
+assert(oob.x === null && oob.y === null, 'out-of-bounds must not return a fallback cell');
 
 const malformed = parseFsiSms('FSI Fire Alert: no coords here');
-assert(malformed.isValid === false && malformed.x === 20 && malformed.y === 28, 'malformed SMS should fallback');
+assert(malformed.isValid === false && malformed.x === null && malformed.y === null, 'malformed SMS must be rejected without fallback cell');
 console.log('SMS parser checks: OK\n');
 
 // --- Routing scenario ---
@@ -146,5 +147,52 @@ assert(alert.vibrated === false, 'vibrate should be unavailable in Node');
 assert(alert.spoken === false, 'speech should be unavailable in Node');
 assert(_alertsInternals.normalizeBearing(-30) === 330, 'bearing normalization');
 assert(_alertsInternals.buildMessage('TRAP', 135, 200).includes('Danger'), 'trap message content');
+
+// === Time-aware safety checks ===
+// Put a modeled fire arrival on every cell of the chosen route so the check
+// is independent of which path A* selects.
+const hazardGrid = Array.from({ length: 40 }, () => Array(40).fill(null));
+for (const [x, y] of route.path) hazardGrid[y][x] = 100;
+
+const routeWithHazard = findSafeRoute(simGrid, rangerPos, {
+  hazardArrivalGrid: hazardGrid,
+  safetyMarginMin: 10,
+});
+console.log('\n=== Time-Aware Safety Assessment ===');
+console.log(`safetyStatus: ${routeWithHazard.safetyStatus}`);
+console.log(`estimatedEvacuationTimeMinutes: ${routeWithHazard.estimatedEvacuationTimeMinutes}`);
+console.log(`estimatedFireArrivalMinutes: ${routeWithHazard.estimatedFireArrivalMinutes}`);
+console.log(`safetyMarginMinutes: ${routeWithHazard.safetyMarginMinutes}`);
+
+// Route is walked at ~60 m/min on flat terrain (slower on slopes). With fire
+// arrival at 100 min on every route cell, margin exceeds the 10 min requirement.
+assert(routeWithHazard.safetyStatus === 'SAFE', 'route should be SAFE with sufficient margin');
+assert(routeWithHazard.estimatedEvacuationTimeMinutes !== null, 'evacuation time should be computed');
+assert(routeWithHazard.safetyMarginMinutes !== null, 'safety margin should be computed');
+assert(
+  routeWithHazard.estimatedEvacuationTimeMinutes >= routeWithHazard.distanceMeters / 100,
+  'evacuation time should follow slow foot pace, not 400 m/min',
+);
+
+// Route safety assessment standalone
+const assessment = assessRouteSafety(routeWithHazard, {
+  hazardArrivalGrid: hazardGrid,
+});
+console.log(`standalone assessment: safetyStatus=${assessment.safetyStatus}`);
+assert(assessment.safetyStatus === 'SAFE', 'standalone assessment should also be SAFE');
+
+// UNKNOWN safety when no hazard data
+const routeNoHazard = findSafeRoute(simGrid, rangerPos);
+assert(routeNoHazard.safetyStatus === 'UNKNOWN', 'no hazard data should yield UNKNOWN safety');
+assert(routeNoHazard.estimatedFireArrivalMinutes === null, 'no fire arrival without hazard grid');
+
+// UNSAFE when fire arrives before evacuation
+const hazardGridUnsafe = Array.from({ length: 40 }, () => Array(40).fill(null));
+for (const [x, y] of route.path) hazardGridUnsafe[y][x] = 2;
+const routeUnsafe = findSafeRoute(simGrid, rangerPos, {
+  hazardArrivalGrid: hazardGridUnsafe,
+  safetyMarginMin: 10,
+});
+assert(routeUnsafe.safetyStatus === 'UNSAFE', 'route should be UNSAFE when fire arrives too soon');
 
 console.log('\nALL ROUTER CHECKS PASSED');
