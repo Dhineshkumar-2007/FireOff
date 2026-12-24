@@ -1,4 +1,10 @@
-"""Schemas for the deterministic three-agent workflow."""
+"""Schemas for the deterministic three-agent workflow.
+
+The workflow is stateful and auditable: decisions persist to a JSON store and
+every human decision (approval, rejection, modification, execution report,
+closure) is recorded with reviewer, note and timestamp. LLMs are optional and
+never bypass these safety gates.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +13,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-ApprovalStatus = Literal["PENDING", "APPROVED", "REJECTED"]
+ApprovalStatus = Literal[
+    "PENDING",
+    "APPROVED",
+    "REJECTED",
+    "MODIFIED",
+    "EXECUTION_REPORTED",
+    "CLOSED",
+]
 ActionType = Literal[
     "VERIFY_INCIDENT",
     "DEPLOY_TEAM",
@@ -28,6 +41,7 @@ class DecisionRequest(BaseModel):
     weather: dict[str, Any] = Field(default_factory=dict)
     terrain: dict[str, Any] = Field(default_factory=dict)
     rangers: list[dict[str, Any]] = Field(default_factory=list)
+    routing: dict[str, Any] | None = None
 
 
 class AgentTrace(BaseModel):
@@ -55,6 +69,14 @@ class ResourcePlan(BaseModel):
     utilization: float = Field(ge=0, le=1)
     resource_shortages: list[str] = Field(default_factory=list)
     explanation: str
+    optimization_status: str = "OPTIMAL"
+    verification_status: Literal["VERIFIED", "REQUIRES_VERIFICATION"] = "VERIFIED"
+    verification_required_tasks: list[str] = Field(default_factory=list)
+    unassigned_reasons: dict[str, str] = Field(default_factory=dict)
+    nearest_team_baseline: dict[str, Any] = Field(default_factory=dict)
+    route_safety_policy: str = (
+        "Only SAFE, time-aware, capacity-feasible routes may be allocated."
+    )
 
 
 class ActionRecommendation(BaseModel):
@@ -69,6 +91,31 @@ class ActionRecommendation(BaseModel):
     human_approval_required: Literal[True] = True
 
 
+class ApprovalEvent(BaseModel):
+    from_status: str | None = None
+    to_status: ApprovalStatus
+    reviewer: str
+    note: str | None = None
+    timestamp: datetime
+    details: dict[str, Any] | None = None
+
+
+class ModificationRecord(BaseModel):
+    reviewer: str
+    note: str
+    timestamp: datetime
+    changes: dict[str, Any] = Field(default_factory=dict)
+
+
+class ExecutionReport(BaseModel):
+    reviewer: str
+    note: str | None = None
+    reported_at: datetime
+    executed_actions: list[dict[str, Any]] = Field(default_factory=list)
+    outcome: str = "REPORTED"
+    dispatched_by_system: Literal[False] = False
+
+
 class DecisionResponse(BaseModel):
     decision_id: str
     generated_at: datetime
@@ -77,11 +124,46 @@ class DecisionResponse(BaseModel):
     recommendations: list[ActionRecommendation]
     trace: list[AgentTrace]
     approval_status: ApprovalStatus = "PENDING"
+    approval_history: list[ApprovalEvent] = Field(default_factory=list)
+    modifications: list[ModificationRecord] = Field(default_factory=list)
+    execution_report: ExecutionReport | None = None
+    closed_at: datetime | None = None
+    requires_human_approval: Literal[True] = True
+    workflow_version: str = "three-agent-deterministic-v2"
+    evidence_provenance: dict[str, str] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
+
+
+class DecisionListResponse(BaseModel):
+    decisions: list[DecisionResponse]
+    count: int
 
 
 class ApprovalRequest(BaseModel):
     decision_id: str
     approved: bool
+    reviewer: str = Field(min_length=1)
+    note: str | None = None
+
+
+class ModifyRequest(BaseModel):
+    decision_id: str
+    reviewer: str = Field(min_length=1)
+    note: str = Field(min_length=1)
+    action_override: ActionType | None = None
+    target_override: dict[str, Any] | None = None
+    assigned_resources_override: list[str] | None = None
+
+
+class ExecutionReportRequest(BaseModel):
+    decision_id: str
+    reviewer: str = Field(min_length=1)
+    note: str | None = None
+    executed_actions: list[dict[str, Any]] = Field(default_factory=list)
+    outcome: str = "REPORTED"
+
+
+class CloseRequest(BaseModel):
+    decision_id: str
     reviewer: str = Field(min_length=1)
     note: str | None = None

@@ -1,20 +1,28 @@
 /**
- * [PILLAR 1] On-device Predictive AI — Nilgiri Fire Spread Neural Network
+ * [LOCAL DEMO ENGINE] On-device Fire-Spread Surrogate — seed-weight MLP
  *
- * A lightweight MLP runs entirely in the browser via TensorFlow.js. It predicts
- * burnProbability and emberSpotProbability from terrain/weather features for the
- * full 40x40 Mudumalai-04 digital twin in one batched tensor pass.
+ * IMPORTANT PROVENANCE:
+ * - This is a small TensorFlow.js MLP with hand-set deterministic seed weights.
+ *   It is NOT trained on Nilgiris field/fire data, NOT calibrated, and NOT a
+ *   validated wildfire-spread model. Status is always DEMO_MODEL
+ *   (data provenance SYNTHETIC_DEMO, validated_on_nilgiris: false).
+ * - The canonical fire-spread simulation for decision support lives in the
+ *   backend (`backend/app/simulation/fire_simulator.py`). This browser model is
+ *   a local scenario fallback so the digital twin works offline.
+ * - "errors"/"uncertainty" here are heuristic scenario diagnostics, not
+ *   statistical confidence intervals.
  *
- * Closed-loop additions:
- *   - Uncertainty map (`uncertainty` grid) grows in dense fog/smoke sectors
- *     where visual / satellite visibility is blocked.
- *   - `assimilateThermalObservations()` blends autonomous-recon thermal
- *     observations (ground-truth in simulation) into the model and collapses
- *     the uncertainty of every scanned cell to 0 in real time.
+ * Closed-loop additions (simulation only):
+ *   - Heuristic uncertainty map (`uncertainty` grid) grows in dense fog/smoke
+ *     sectors where visual / satellite visibility is blocked.
+ *   - `assimilateThermalObservations()` blends SIMULATED thermal recon
+ *     readings into the heatmap for scenario feedback.
  *
  * Runtime has ZERO external API calls:
  *   1. Deterministic seed weights are embedded (works instantly / Airplane Mode).
- *   2. A locally served model.json can overwrite them after loadFireModel().
+ *   2. A locally served model JSON may replace them after loadFireModel();
+ *      unless that JSON explicitly declares calibration + Nilgiris validation,
+ *      it is still labelled DEMO_MODEL / not validated.
  */
 
 import * as tf from '@tensorflow/tfjs';
@@ -103,7 +111,14 @@ export function createSeedModel() {
     format: 'vr-fire-mlp-v1',
     name: 'nilgiri_fire_predictor_deterministic_seed',
     version: 1,
-    confidence: 0.84,
+    // Not a performance metric: seed weights have never been trained or
+    // evaluated, so no numeric confidence is reported.
+    confidence: null,
+    confidence_label: 'NOT_CALIBRATED',
+    calibrated: false,
+    validated_on_nilgiris: false,
+    data_provenance: 'SYNTHETIC_DEMO',
+    model_status: 'DEMO_MODEL',
     features: FIRE_FEATURE_NAMES,
     outputs: FIRE_OUTPUT_NAMES,
     hiddenActivation: 'relu',
@@ -149,7 +164,11 @@ function normaliseModel(model) {
 
 const state = {
   source: 'deterministic-fallback',
-  confidence: 0.84,
+  confidence: null,
+  calibrated: false,
+  validatedOnNilgiris: false,
+  dataProvenance: 'SYNTHETIC_DEMO',
+  modelStatus: 'DEMO_MODEL',
   inferenceMs: 0,
   loaded: false,
   lastError: null,
@@ -193,13 +212,29 @@ export async function loadFireModel(url = MODEL_URL) {
       l.bias.dispose();
     });
     state.model = candidate;
-    state.source = candidate.name || 'local-trained-model';
-    state.confidence = Number(candidate.confidence) || 0.92;
+    state.source = candidate.name || 'local-model';
+    // Trust only an explicit self-description of calibration + Nilgiris
+    // validation; anything else stays DEMO_MODEL / uncalibrated.
+    const explicitlyValidated =
+      candidate.validated_on_nilgiris === true && candidate.calibrated === true;
+    state.calibrated = explicitlyValidated;
+    state.validatedOnNilgiris = explicitlyValidated;
+    state.modelStatus = explicitlyValidated ? 'TRAINED_MODEL' : 'DEMO_MODEL';
+    state.dataProvenance = candidate.data_provenance || 'SYNTHETIC_DEMO';
+    state.confidence =
+      explicitlyValidated && Number.isFinite(Number(candidate.confidence))
+        ? Number(candidate.confidence)
+        : null;
     state.loaded = true;
     state.lastError = null;
     ensureTensors(true);
   } catch (error) {
     state.source = 'deterministic-fallback';
+    state.confidence = null;
+    state.calibrated = false;
+    state.validatedOnNilgiris = false;
+    state.modelStatus = 'DEMO_MODEL';
+    state.dataProvenance = 'SYNTHETIC_DEMO';
     state.loaded = false;
     state.lastError = error?.message || String(error);
   }
@@ -209,7 +244,13 @@ export async function loadFireModel(url = MODEL_URL) {
 export function getFireModelInfo() {
   return {
     source: state.source,
+    status: state.modelStatus,
+    modelStatus: state.modelStatus,
+    dataProvenance: state.dataProvenance,
+    validatedOnNilgiris: state.validatedOnNilgiris,
+    calibrated: state.calibrated,
     confidence: state.confidence,
+    confidenceLabel: state.confidence == null ? 'NOT_CALIBRATED' : 'CALIBRATED',
     inferenceMs: state.inferenceMs,
     loaded: state.loaded,
     lastError: state.lastError,
@@ -503,8 +544,14 @@ export function predictFireGrid({
       ember: [],
       uncertainty: [],
       fog: [],
-      confidence: 0,
+      confidence: null,
+      confidenceLabel: 'NOT_CALIBRATED',
+      calibrated: false,
+      validatedOnNilgiris: false,
+      modelStatus: 'DEMO_MODEL',
+      dataProvenance: 'SYNTHETIC_DEMO',
       inferenceMs: 0,
+      source: state.source,
     };
   }
 
@@ -545,16 +592,15 @@ export function predictFireGrid({
   const burn = Array.from({ length: size }, () => Array(size).fill(0));
   const ember = Array.from({ length: size }, () => Array(size).fill(0));
 
-  let certaintySum = 0;
   coordinates.forEach(([x, y], i) => {
     const b = Math.max(0, Math.min(1, flat[i * 2] ?? 0));
     const e = Math.max(0, Math.min(1, flat[i * 2 + 1] ?? 0));
     burn[y][x] = b;
     ember[y][x] = e;
-    certaintySum += Math.max(b, 1 - b);
   });
 
-  // Step A closed-loop output: dense fog / smoke grows the uncertainty map.
+  // Step A closed-loop output: dense fog / smoke grows the heuristic
+  // uncertainty map (not a calibrated probabilistic uncertainty estimate).
   const fog = buildFogField({ size, origin: { x: ox, y: oy }, windDeg, windSpeed, fogMode });
   const { uncertainty, mean: meanUncertainty } = computeUncertaintyGrid({
     burn,
@@ -570,7 +616,12 @@ export function predictFireGrid({
     uncertainty,
     fog,
     uncertaintyMean: round2(meanUncertainty),
-    confidence: Math.round((state.confidence * 0.7 + (certaintySum / coordinates.length) * 0.3) * 100) / 100,
+    confidence: state.confidence,
+    confidenceLabel: state.confidence == null ? 'NOT_CALIBRATED' : 'CALIBRATED',
+    calibrated: state.calibrated,
+    validatedOnNilgiris: state.validatedOnNilgiris,
+    modelStatus: state.modelStatus,
+    dataProvenance: state.dataProvenance,
     inferenceMs: state.inferenceMs,
     source: state.source,
     fogMode,

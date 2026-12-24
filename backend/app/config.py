@@ -29,6 +29,27 @@ class Settings:
         self.evaluation_report = Path(
             os.getenv("FIREOFF_EVALUATION_REPORT", self.data_dir / "model_evaluation.json")
         )
+        self.decision_store = Path(
+            os.getenv("FIREOFF_DECISION_STORE", self.data_dir / "decisions.json")
+        )
+        self.ingestion_status = Path(
+            os.getenv("FIREOFF_INGESTION_STATUS", self.data_dir / "ingestion_status.json")
+        )
+        # Live ingestion is opt-in. Without credentials the adapters report
+        # NOT_CONFIGURED instead of inventing observations.
+        self.firms_map_key = os.getenv("FIRMS_MAP_KEY", "").strip()
+        self.firms_sources = _csv_paths(
+            os.getenv("FIREOFF_FIRMS_SOURCES", "VIIRS_SNPP_NRT,MODIS_NRT")
+        )
+        self.fsi_feed_url = os.getenv("FIREOFF_FSI_FEED_URL", "").strip()
+        self.fsi_feed_token = os.getenv("FIREOFF_FSI_FEED_TOKEN", "").strip()
+        self.live_ingestion_enabled = os.getenv("FIREOFF_LIVE_INGESTION", "0") == "1"
+        self.ingestion_interval_min = float(
+            os.getenv("FIREOFF_INGESTION_INTERVAL_MIN", "15")
+        )
+        self.http_timeout_seconds = float(os.getenv("FIREOFF_HTTP_TIMEOUT", "10"))
+        self.http_max_retries = int(os.getenv("FIREOFF_HTTP_RETRIES", "2"))
+        self.firms_days = int(os.getenv("FIREOFF_FIRMS_DAYS", "1"))
         self.cors_origins = _csv_paths(
             os.getenv(
                 "FIREOFF_CORS_ORIGINS",
@@ -58,6 +79,8 @@ class Settings:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.models_dir.mkdir(parents=True, exist_ok=True)
         self.incident_store.parent.mkdir(parents=True, exist_ok=True)
+        self.decision_store.parent.mkdir(parents=True, exist_ok=True)
+        self.ingestion_status.parent.mkdir(parents=True, exist_ok=True)
 
 
 settings = Settings()

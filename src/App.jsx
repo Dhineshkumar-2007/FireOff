@@ -7,13 +7,16 @@ import FieldSquadHud from './components/FieldSquadHud.jsx';
 import AiMetricsView from './components/AiMetricsView.jsx';
 import CommandPanel, { PacketPanel } from './components/CommandPanel.jsx';
 import {
-  CommandBar,
-  DataModeSwitcher,
-  ModeSwitcher,
-  NavTabs,
   COMMAND_NAV_TABS,
   FIELD_NAV_TABS,
 } from './components/CommandBar.jsx';
+import {
+  IconRail,
+  StatusBar,
+  ToolsDrawer,
+  TopBar,
+  useDeviceStatus,
+} from './components/ShellChrome.jsx';
 import AiExplainabilityPanel from './components/AiExplainabilityPanel.jsx';
 import IntelligencePanel from './components/IntelligencePanel.jsx';
 import ViirsDetection from './components/ViirsDetection.jsx';
@@ -34,6 +37,29 @@ import { parseFsiSms } from './utils/smsParser.js';
 import { triggerRangerAlert } from './utils/alerts.js';
 import { fireOffApi } from './services/fireOffApi.js';
 import { gridToFeatureRecords, predictionsToGrid } from './utils/featureRecords.js';
+import { classifyModelStatus } from './utils/provenance.js';
+
+function withCellCoordinates(predictions) {
+  if (!Array.isArray(predictions)) return [];
+  return predictions.map((item) => {
+    if (!item || (item.latitude != null && item.longitude != null)) return item;
+    const [xRaw, yRaw] = String(item.cell_id || '').split(':');
+    const x = Number(xRaw);
+    const y = Number(yRaw);
+    if (
+      !Number.isInteger(x) ||
+      !Number.isInteger(y) ||
+      x < 0 ||
+      y < 0 ||
+      x >= GRID_SIZE ||
+      y >= GRID_SIZE
+    ) {
+      return item;
+    }
+    const [latitude, longitude] = gridToLatLon(x, y);
+    return { ...item, latitude, longitude };
+  });
+}
 
 const DEFAULT_SMS = 'FSI Fire Alert: Lat 11.6114, Lon 76.4752, Mudumalai Grassland Edge';
 const DEFAULT_FIRE_ORIGIN = { x: 20, y: 28 };
@@ -154,12 +180,21 @@ export default function App() {
   const [selectedSquadId, setSelectedSquadId] = useState(DEFAULT_RESOURCES.squads[0].id);
   const [squadPositions, setSquadPositions] = useState({});
   const [packet, setPacket] = useState(null);
+  const [forecastMetadata, setForecastMetadata] = useState(null);
+  const [forecastEvaluation, setForecastEvaluation] = useState(null);
+  const [ingestionStatus, setIngestionStatus] = useState(null);
+  const [backendRouteSafety, setBackendRouteSafety] = useState(null);
+  const [backendAllocation, setBackendAllocation] = useState(null);
+  const [allocationLoading, setAllocationLoading] = useState(false);
+  const [decisionHistory, setDecisionHistory] = useState(null);
 
   const [lastAlert, setLastAlert] = useState(null);
   const [toast, setToast] = useState(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
 
   const lastTrapAlertAtRef = useRef(0);
   const previousAlertLevelRef = useRef(null);
+  const device = useDeviceStatus(isOnline, fogMode);
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -195,15 +230,16 @@ export default function App() {
         windSpeed,
         windDeg,
       },
-      { simulatedInput: dataMode === 'simulation' },
+      { simulatedInput: dataMode === 'simulation', includeModelledFeatures: dataMode !== 'real' },
     ),
     [baseGrid, observationWeather, windSpeed, windDeg, dataMode],
   );
 
-  // [CLOSED LOOP] Deterministic tick on every simulation change:
-  // Step A TF.js prediction + uncertainty, Step B MARL thermal recon + model
-  // feedback recalibration, Step C NSGA-II containment optimization with
-  // spatio-temporal A* escapes, Step D compact Airplane Mode offline packets.
+  // [LOCAL SCENARIO TWIN] Deterministic tick on every scenario change:
+  // Step A demo seed-weight surrogate + heuristic uncertainty, Step B rule-based
+  // simulated thermal recon + scenario feedback, Step C weighted-sum genetic
+  // heuristic with A* escape checks (not NSGA-II), Step D compact Airplane Mode
+  // packets. Every local output is SIMULATED; the canonical engine is backend.
   const closedLoop = useMemo(
     () =>
       runClosedLoopTick({
@@ -253,7 +289,8 @@ export default function App() {
     [grid, rangerPos, hazardArrivalGrid],
   );
 
-  // [STEP C] NSGA-II deployment over the calibrated 60-minute predictions.
+  // [STEP C] Local weighted-sum genetic heuristic over feedback-adjusted
+  // 60-minute scenario surrogate scores (never certified safe on its own).
   const basePlan = closedLoop.plan;
 
   // Field D-Pad overrides are applied on top of the optimizer result.
@@ -265,9 +302,10 @@ export default function App() {
     return next;
   }, [basePlan, grid, squadPositions]);
 
-  // [STEP B] MARL drones + 15-minute canyon entrapment forecast. If a field
-  // D-Pad override moved a squad, refresh only the deterministic safety pass so
-  // the drone recon/feedback telemetry from the closed-loop tick stays intact.
+  // [STEP B] Deterministic rule-based simulated drone recon + 15-minute canyon
+  // entrapment heuristic. If a field D-Pad override moved a squad, refresh only
+  // the deterministic safety pass so the drone recon/feedback telemetry from the
+  // closed-loop tick stays intact.
   const agents = useMemo(() => {
     if (!Object.keys(squadPositions).length) return closedLoop.agents;
     const safety = runSquadSafetyAssessment({
@@ -390,9 +428,13 @@ export default function App() {
       lcesCompliant: plan.lcesCompliant,
       tankerCount: plan.tankers.length,
       modelConfidence: modelInfo.confidence,
+      modelStatus: modelInfo.status || 'DEMO_MODEL',
+      modelConfidenceLabel: modelInfo.confidenceLabel || 'NOT_CALIBRATED',
+      modelValidated: Boolean(modelInfo.validatedOnNilgiris),
       inferenceMs: modelInfo.inferenceMs,
       hectaresSaved: plan.ai?.hectaresSaved ?? 0,
       optimizerLoss: plan.ai?.bestLoss ?? 0,
+      optimizerAlgorithm: plan.ai?.algorithm || 'weighted_sum_genetic_heuristic',
     };
   }, [grid, routeResult.distanceMeters, routeResult.targetType, plan, modelInfo]);
 
@@ -429,8 +471,9 @@ export default function App() {
     return () => window.clearTimeout(id);
   }, [toast]);
 
-  // Real-data mode syncs from an optional LOCAL FastAPI service. Every failure
-  // falls back to explicitly stale cached data; offline local engines remain active.
+  // Real-data mode syncs observed incidents and forecast v1 status from an
+  // optional LOCAL FastAPI service. Every failure falls back only to an
+  // explicitly CACHED/STALE snapshot; nothing is silently fabricated.
   useEffect(() => {
     if (dataMode !== 'real') {
       setApiState((prev) => ({
@@ -439,32 +482,48 @@ export default function App() {
         source: 'LOCAL_ENGINE',
         connected: false,
         stale: false,
+        error: null,
       }));
+      setBackendRouteSafety(null);
       return undefined;
     }
 
     let active = true;
     const timer = window.setTimeout(async () => {
-      const [health, statusResult, incidentResult, predictionResult] = await Promise.all([
-        fireOffApi.health(),
-        fireOffApi.modelStatus(),
-        fireOffApi.incidents(),
-        fireOffApi.predictBatch(featureRecords),
-      ]);
+      const [health, statusResult, incidentResult, metaResult, evalResult, ingestionResult] =
+        await Promise.all([
+          fireOffApi.health(),
+          fireOffApi.modelStatus(),
+          fireOffApi.incidents(),
+          fireOffApi.forecastMetadata(),
+          fireOffApi.forecastEvaluation(),
+          fireOffApi.incidentStatus(),
+        ]);
       if (!active) return;
 
       const connected = Boolean(!health.cached && health.data?.status === 'ok');
-      const stale = [statusResult, incidentResult, predictionResult].some((item) => item.stale || item.cached);
+      const stale = [statusResult, incidentResult, metaResult, evalResult].some(
+        (item) => item.stale || item.cached,
+      );
       setBackendModelStatus(statusResult.data || null);
       setIncidents(incidentResult.data?.incidents || []);
-      setPredictions(predictionResult.data?.predictions || []);
+      setForecastMetadata(metaResult.data || null);
+      setForecastEvaluation(evalResult.data || null);
+      setIngestionStatus(ingestionResult.data || null);
       setApiState({
         dataMode,
         source: connected ? 'LOCAL_BACKEND' : stale ? 'CACHED_SNAPSHOT' : 'UNAVAILABLE',
         connected,
         stale,
         lastSync: connected ? new Date().toISOString() : incidentResult.data?.last_sync_at || null,
-        error: health.error || statusResult.error || incidentResult.error || predictionResult.error || null,
+        error:
+          health.error ||
+          statusResult.error ||
+          incidentResult.error ||
+          metaResult.error ||
+          evalResult.error ||
+          ingestionResult.error ||
+          null,
       });
     }, 450);
 
@@ -472,7 +531,95 @@ export default function App() {
       active = false;
       window.clearTimeout(timer);
     };
+  }, [dataMode]);
+
+  // Forecast v1 predictions for the current feature records (real-data mode).
+  useEffect(() => {
+    if (dataMode !== 'real') return undefined;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      const predictionResult = await fireOffApi.forecastPredict({
+        records: featureRecords,
+        prediction_horizon_days: 7,
+      });
+      if (!active) return;
+      if (predictionResult.data?.predictions) {
+        setPredictions(withCellCoordinates(predictionResult.data.predictions));
+        setApiState((prev) => ({
+          ...prev,
+          stale: prev.stale || predictionResult.stale,
+          source: prev.connected
+            ? 'LOCAL_BACKEND'
+            : predictionResult.cached
+              ? 'CACHED_SNAPSHOT'
+              : prev.source,
+          error: predictionResult.error || prev.error,
+        }));
+      } else {
+        setPredictions([]);
+        setApiState((prev) => ({
+          ...prev,
+          stale: prev.stale,
+          error: predictionResult.error || prev.error,
+        }));
+      }
+    }, 450);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, [dataMode, featureRecords]);
+
+  // Backend route-safety verification of the lead escape leg (real-data mode).
+  // The arrival grid is a SIMULATED scenario layer and is labelled as such.
+  useEffect(() => {
+    if (dataMode !== 'real') {
+      setBackendRouteSafety(null);
+      return undefined;
+    }
+    const target = routeResult.path?.length
+      ? routeResult.path[routeResult.path.length - 1]
+      : null;
+    if (!target) {
+      setBackendRouteSafety(null);
+      return undefined;
+    }
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      const [startLat, startLon] = gridToLatLon(rangerPos.x, rangerPos.y);
+      const [targetLat, targetLon] = gridToLatLon(target[0], target[1]);
+      const result = await fireOffApi.routeSafety({
+        start_latitude: startLat,
+        start_longitude: startLon,
+        target_latitude: targetLat,
+        target_longitude: targetLon,
+        speed_kmh: 4.5,
+        safety_margin_minutes: 10,
+        fire_arrival_grid: hazardArrivalGrid,
+      });
+      if (!active) return;
+      setBackendRouteSafety(
+        result.data
+          ? { ...result.data, checkedFrom: result.source, stale: Boolean(result.stale) }
+          : {
+              status: 'REQUIRES_VERIFICATION',
+              algorithm: 'terrain_aware_astar',
+              source: 'SIMULATION',
+              data_provenance: 'SIMULATION',
+              explanation: result.error
+                ? `Backend route-safety check unavailable: ${result.error}`
+                : 'Backend route-safety check unavailable.',
+              warnings: ['Lead route remains UNVERIFIED until backend route check succeeds.'],
+            },
+      );
+    }, 600);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [dataMode, rangerPos.x, rangerPos.y, routeResult.path, hazardArrivalGrid]);
 
   const fireAlert = useCallback((level, opts = {}) => {
     const speakEnabled = opts.speak !== false && voiceEnabled;
@@ -691,20 +838,29 @@ export default function App() {
     if (view === 'field') {
       setMode('field');
       setActiveTab((tab) => (tab === 'packet' ? 'packet' : 'hud'));
+    } else if (view === 'metrics') {
+      setMode('command');
     } else {
       setMode('command');
-      setActiveTab((tab) =>
-        COMMAND_NAV_TABS.some((item) => item.id === tab) ? tab : 'tactical',
-      );
+      setActiveTab('tactical');
     }
     setToast(null);
   }, []);
 
   const handleNavTabChange = useCallback((tabId) => {
-    setPrimaryView(mode === 'field' ? 'field' : 'twin');
+    const isField = FIELD_NAV_TABS.some((item) => item.id === tabId);
+    setMode(isField ? 'field' : 'command');
+    setPrimaryView(isField ? 'field' : 'twin');
     setActiveTab(tabId);
     setToast(null);
-  }, [mode]);
+  }, []);
+
+  const handleRailNavigate = useCallback((tabId) => {
+    setMode('command');
+    setPrimaryView('twin');
+    setActiveTab(tabId);
+    setToast(null);
+  }, []);
 
   const buildLocalDecision = useCallback(() => {
     const trapped = agents.summary.trappedSquads || 0;
@@ -913,7 +1069,9 @@ export default function App() {
   }, [mode, moveSquadBy, moveRangerBy]);
 
   const tabs = mode === 'command' ? COMMAND_NAV_TABS : FIELD_NAV_TABS;
+  const allTabs = [...COMMAND_NAV_TABS, ...FIELD_NAV_TABS];
   const commandMode = mode === 'command' && primaryView !== 'metrics';
+  const isMapWorkspace = primaryView === 'twin' && activeTab === 'tactical';
 
   const mapProps = {
     grid,
@@ -940,34 +1098,33 @@ export default function App() {
 
   return (
     <div
-      className={`app-shell app-shell--${mode} ${
+      className={`app-shell app-shell--redesign app-shell--${mode} ${
         primaryView === 'metrics' ? 'app-shell--metrics' : ''
       } ${primaryView === 'twin' ? 'app-shell--twin' : ''}`}
     >
-      <CommandBar
+      <TopBar
+        view={primaryView}
+        onViewChange={handlePrimaryViewChange}
         isOnline={isOnline}
-        onSos={handleSos}
         fogMode={fogMode}
-        onToggleFog={handleToggleFog}
-        offlineCacheReady={Boolean(offlineSyncStatus?.ready)}
-        voiceEnabled={voiceEnabled}
-        onToggleVoice={() => setVoiceEnabled((v) => !v)}
+        onSos={handleSos}
+        onOpenTools={() => setToolsOpen(true)}
+        onProfile={() => showToast('Operator on duty: Range Officer • Sector 4', 'info')}
+        device={device}
       />
-      <DataModeSwitcher
-        dataMode={dataMode}
-        onChange={handleDataModeChange}
-        modelStatus={activeModelStatus}
-      />
-      <ModeSwitcher mode={mode} primaryView={primaryView} onChange={handlePrimaryViewChange} />
-      {primaryView !== 'metrics' ? (
-        <NavTabs tabs={tabs} activeTab={activeTab} onChange={handleNavTabChange} />
-      ) : null}
+      <div className="vn-body">
+        <IconRail
+          activeTab={activeTab}
+          view={primaryView}
+          onNavigate={handleRailNavigate}
+          onOpenTools={() => setToolsOpen(true)}
+        />
 
-      <main
-        className={`main-container ${mode === 'field' ? 'field-main' : ''} ${
-          primaryView === 'metrics' ? 'metrics-main' : ''
-        }`}
-      >
+        <main
+          className={`main-container ${isMapWorkspace ? 'main-container--immersive' : ''} ${
+            mode === 'field' ? 'field-main' : ''
+          } ${primaryView === 'metrics' ? 'metrics-main' : ''}`}
+        >
         {primaryView === 'metrics' && (
           <AiMetricsView
             tick={closedLoop}
@@ -1013,6 +1170,7 @@ export default function App() {
             isOnline={isOnline}
             fogMode={fogMode}
             onToggleFog={handleToggleFog}
+            weather={observationWeather}
             offlineSyncStatus={offlineSyncStatus}
           />
         )}
@@ -1349,7 +1507,42 @@ export default function App() {
             />
           </section>
         )}
-      </main>
+        </main>
+      </div>
+
+      <StatusBar
+        tick={closedLoop}
+        plan={plan}
+        agents={agents}
+        modelInfo={modelInfo}
+        offlineSyncStatus={offlineSyncStatus}
+        activeAlertLevel={activeAlertLevel}
+        activeRoute={activeRoute}
+        device={device}
+        isOnline={isOnline}
+        fogMode={fogMode}
+      />
+
+      <ToolsDrawer
+        open={toolsOpen}
+        onClose={() => setToolsOpen(false)}
+        dataMode={dataMode}
+        onDataModeChange={handleDataModeChange}
+        modelStatus={activeModelStatus}
+        tabs={allTabs}
+        activeTab={activeTab}
+        onSelectTab={handleNavTabChange}
+        squadCount={squadCount}
+        onSquadCountChange={handleSquadCountChange}
+        tankerCount={tankerCount}
+        onTankerCountChange={handleTankerCountChange}
+        onRunOptimizer={handleRunOptimizer}
+        fogMode={fogMode}
+        onToggleFog={handleToggleFog}
+        onResetDemo={resetDemo}
+        voiceEnabled={voiceEnabled}
+        onToggleVoice={() => setVoiceEnabled((value) => !value)}
+      />
 
       {toast && (
         <div className={`toast ${toast.tone === 'danger' ? 'toast--danger' : ''}`} role="status">

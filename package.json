@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test tests/frontend/provenance.test.mjs tests/frontend/smsParser.test.mjs tests/frontend/featureRecords.test.mjs"
   },
   "dependencies": {
     "@protomaps/basemaps": "^5.7.2",

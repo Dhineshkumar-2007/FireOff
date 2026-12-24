@@ -28,7 +28,6 @@ def _predict_one(record: FeatureRecord) -> OccurrencePredictionResponse:
     return OccurrencePredictionResponse(
         **result,
         source="MODEL_PREDICTION",
-        validated_on_nilgiris=status["validated_on_nilgiris"],
     )
 
 

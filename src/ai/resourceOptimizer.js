@@ -1,11 +1,17 @@
 /**
- * [PILLAR 4] Resource Optimisation — NSGA-II / Genetic Multi-Objective Engine
+ * [LOCAL SCENARIO HEURISTIC] Resource Deployment — Weighted-Sum Genetic Search
  *
  * runAiOptimizer(grid, fireHeatmap, availableSquads, waterTankers)
  *
- * Evolves containment-line / tanker genomes for 40 generations against:
- *   Loss = EcologicalValueBurned*2 + FirelineCutEffort*1
- *          + CrewSlopeRisk*5 + WaterSupplyDistance*0.8
+ * NOTE ON NAMING: this is a single-objective weighted-sum genetic heuristic
+ * (tournament selection, crossover, mutation over containment-line / tanker
+ * genomes, 40 generations). It is NOT NSGA-II: there is no non-dominated
+ * sorting or crowding-distance selection. It is a local SIMULATION planner;
+ * the canonical safety-constrained allocator is the backend
+ * `backend/app/optimization/allocator.py` + `route_safety.py`.
+ *
+ * Loss = EcologicalValueBurned*2 + FirelineCutEffort*1
+ *      + CrewSlopeRisk*5 + WaterSupplyDistance*0.8 + LCES violations penalty
  *
  * Output remains compatible with the existing CommandPanel / Packet / HUD.
  */
@@ -605,7 +611,8 @@ function assignSquads({
 }
 
 /**
- * Genetic / NSGA-II-style containment and tanker optimizer.
+ * Weighted-sum genetic heuristic for containment and tanker placement
+ * (deterministic PRNG; not NSGA-II).
  */
 export function runAiOptimizer(grid, fireHeatmap, availableSquads, waterTankers, options = {}) {
   if (!Array.isArray(grid) || !grid.length) throw new Error('runAiOptimizer expects a populated grid');
@@ -795,9 +802,14 @@ export function runAiOptimizer(grid, fireHeatmap, availableSquads, waterTankers,
     generatedAt: options.generatedAt || new Date().toISOString(),
     runId: options.runId ?? 0,
     ai: {
-      algorithm: 'NSGA-II genetic multi-objective optimizer',
+      algorithm: 'weighted_sum_genetic_heuristic',
+      algorithmLabel: 'Weighted-sum genetic heuristic (local scenario; not NSGA-II)',
+      objectiveMethod: 'weighted_sum_scalarization',
+      nsgaIiCompliant: false,
+      dataProvenance: 'SIMULATION',
       generations: GENERATIONS,
       populationSize: POPULATION_SIZE,
+      nonDominatedFinalCount: paretoFrontSize(finalScored),
       paretoFrontSize: paretoFrontSize(finalScored),
       bestLoss: Math.round(bestEver.loss * 100) / 100,
       convergence,
@@ -809,9 +821,12 @@ export function runAiOptimizer(grid, fireHeatmap, availableSquads, waterTankers,
         waterSupplyDistance: objectives[3],
       },
       hectaresSaved: bestEver.hectaresSaved ?? 0,
-      modelConfidence: fireHeatmap?.confidence ?? 0,
+      modelConfidence: null,
+      modelStatus: 'DEMO_MODEL',
+      validatedOnNilgiris: false,
       inferenceMs: fireHeatmap?.inferenceMs ?? 0,
-      calibratedHeatmap: Boolean(fireHeatmap?.calibration),
+      thermalFeedbackHeatmap: Boolean(fireHeatmap?.calibration),
+      calibratedHeatmap: false,
       thermalCalibration: fireHeatmap?.calibration || null,
       hazardAwareRouting: Boolean(hazardArrivalGrid),
       uncertaintyAware: Boolean(uncertaintyGrid),

@@ -2,7 +2,7 @@
 
 This is a decision-support digital twin, not a validated physical fire model.
 Wildfire occurrence probabilities are deliberately NOT used as spread speed:
-the simulator only consumes wind, slope, fuel and time inputs.
+the simulator only consumes wind, slope, fuel, moisture and time inputs.
 """
 
 from __future__ import annotations
@@ -25,6 +25,8 @@ FUEL_SPREAD = {
     "safe_exit": 0.05,
     "other": 0.6,
 }
+
+MODEL_BASIS = "SIMPLIFIED_GUIDANCE_MODEL_NOT_VALIDATED"
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,11 @@ def grid_from_latlon(latitude: float, longitude: float) -> tuple[int, int]:
     x = int(math.floor(lon_t * GRID_SIZE))
     y = int(math.floor(lat_t * GRID_SIZE))
     return int(_clamp(x, 0, GRID_SIZE - 1)), int(_clamp(y, 0, GRID_SIZE - 1))
+
+
+def default_terrain() -> tuple[list[list[float]], list[list[float]], list[list[str]]]:
+    """Public accessor for the modelled scenario terrain grids."""
+    return _synthetic_terrain()
 
 
 def _synthetic_terrain() -> tuple[list[list[float]], list[list[float]], list[list[str]]]:
@@ -95,6 +102,55 @@ def _wind_alignment(wind_deg: float, dx: int, dy: int) -> float:
     return (wind_x * dx + wind_y * dy) / length
 
 
+def _validate_grid(name: str, grid: Any) -> list[list[Any]]:
+    if not isinstance(grid, list) or len(grid) != GRID_SIZE:
+        raise ValueError(f"{name} must be a {GRID_SIZE}x{GRID_SIZE} row-major array")
+    result: list[list[Any]] = []
+    for row in grid:
+        if not isinstance(row, list) or len(row) != GRID_SIZE:
+            raise ValueError(f"{name} must be a {GRID_SIZE}x{GRID_SIZE} row-major array")
+        result.append(list(row))
+    return result
+
+
+def _validate_numeric_grid(name: str, grid: Any) -> list[list[float]]:
+    rows = _validate_grid(name, grid)
+    output: list[list[float]] = []
+    for y, row in enumerate(rows):
+        converted: list[float] = []
+        for x, value in enumerate(row):
+            try:
+                number = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{name}[{y}][{x}] is not numeric") from exc
+            if not math.isfinite(number):
+                raise ValueError(f"{name}[{y}][{x}] must be finite")
+            converted.append(number)
+        output.append(converted)
+    return output
+
+
+def _environment_multiplier(
+    *,
+    relative_humidity: float | None = None,
+    temperature_c: float | None = None,
+    fuel_moisture_pct: float | None = None,
+) -> tuple[float, list[str]]:
+    """Heuristic moisture/temperature multiplier; NOT physically validated."""
+    multiplier = 1.0
+    notes: list[str] = []
+    if fuel_moisture_pct is not None:
+        multiplier *= _clamp(1.25 - float(fuel_moisture_pct) / 60.0, 0.35, 1.55)
+        notes.append(f"fuel_moisture_pct={float(fuel_moisture_pct):.1f}")
+    if relative_humidity is not None:
+        multiplier *= _clamp(1.15 - float(relative_humidity) * 0.0045, 0.6, 1.15)
+        notes.append(f"relative_humidity={float(relative_humidity):.1f}")
+    if temperature_c is not None:
+        multiplier *= _clamp(0.85 + (float(temperature_c) - 30.0) * 0.012, 0.7, 1.25)
+        notes.append(f"temperature_c={float(temperature_c):.1f}")
+    return _clamp(multiplier, 0.25, 1.8), notes
+
+
 def run_one_scenario(
     scenario: Scenario,
     elevation: list[list[float]] | None = None,
@@ -103,6 +159,12 @@ def run_one_scenario(
     weather_series: list[dict[str, Any]] | None = None,
     time_step_min: float = 5.0,
     seed: int = 17,
+    *,
+    relative_humidity: float | None = None,
+    temperature_c: float | None = None,
+    fuel_moisture_pct: float | None = None,
+    blocked_cells: set[tuple[int, int]] | None = None,
+    restricted_cells: set[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
     """Run one ignition scenario and return gridded simulated outputs."""
     if not 0 <= scenario.ignition_x < GRID_SIZE or not 0 <= scenario.ignition_y < GRID_SIZE:
@@ -115,9 +177,29 @@ def run_one_scenario(
         raise ValueError("time_step_min must be positive")
 
     default_elevation, default_slope, default_fuel = _synthetic_terrain()
-    elevation = elevation or default_elevation
-    slope = slope or default_slope
-    fuel = fuel or default_fuel
+    terrain_provenance = "SYNTHETIC_DEMO"
+    if elevation is not None or slope is not None or fuel is not None:
+        terrain_provenance = "OPERATOR_INPUT"
+    elevation = _validate_numeric_grid("elevation", elevation) if elevation is not None else default_elevation
+    slope = _validate_numeric_grid("slope", slope) if slope is not None else default_slope
+    if fuel is not None:
+        fuel = _validate_grid("fuel", fuel)
+    else:
+        fuel = default_fuel
+
+    blocked = set(blocked_cells or set())
+    restricted = set(restricted_cells or set())
+    for x, y in blocked | restricted:
+        if not (0 <= x < GRID_SIZE and 0 <= y < GRID_SIZE):
+            raise ValueError("blocked/restricted cell outside 40x40 grid")
+    if (scenario.ignition_x, scenario.ignition_y) in blocked:
+        raise ValueError("ignition cell cannot be blocked")
+
+    base_multiplier, env_notes = _environment_multiplier(
+        relative_humidity=relative_humidity,
+        temperature_c=temperature_c,
+        fuel_moisture_pct=fuel_moisture_pct,
+    )
 
     arrival = [[math.inf] * GRID_SIZE for _ in range(GRID_SIZE)]
     arrival[scenario.ignition_y][scenario.ignition_x] = 0.0
@@ -127,6 +209,7 @@ def run_one_scenario(
     for step in range(steps):
         current_min = step * time_step_min
         wind_speed, wind_deg = scenario.wind_speed_kmh, scenario.wind_direction_deg
+        step_multiplier = base_multiplier
         if weather_series:
             applicable = [
                 item for item in weather_series if float(item.get("at_min", 0)) <= current_min
@@ -135,6 +218,15 @@ def run_one_scenario(
                 latest = applicable[-1]
                 wind_speed = float(latest.get("wind_speed_kmh", wind_speed))
                 wind_deg = float(latest.get("wind_direction_deg", wind_deg))
+                step_multiplier, _ = _environment_multiplier(
+                    relative_humidity=latest.get(
+                        "relative_humidity", relative_humidity
+                    ),
+                    temperature_c=latest.get("temperature_c", temperature_c),
+                    fuel_moisture_pct=latest.get(
+                        "fuel_moisture_pct", fuel_moisture_pct
+                    ),
+                )
 
         frontier = [
             (x, y)
@@ -153,6 +245,8 @@ def run_one_scenario(
                     nx, ny = x + dx, y + dy
                     if not (0 <= nx < GRID_SIZE and 0 <= ny < GRID_SIZE):
                         continue
+                    if (nx, ny) in blocked:
+                        continue
                     target_fuel = str(fuel[ny][nx])
                     fuel_factor = FUEL_SPREAD.get(target_fuel, 0.6)
                     if fuel_factor <= 0:
@@ -162,20 +256,28 @@ def run_one_scenario(
                     wind_factor = _clamp(wind_factor, 0.18, 2.6)
                     climb = elevation[ny][nx] - elevation[y][x]
                     slope_factor = _clamp(1 + climb / 22.0, 0.7, 2.0)
-                    spread_rate = _clamp(fuel_factor * wind_factor * slope_factor, 0.05, 2.8)
+                    spread_rate = _clamp(
+                        fuel_factor * wind_factor * slope_factor * step_multiplier,
+                        0.05,
+                        2.8,
+                    )
                     # 100 m cell / (spread_rate m/min equivalent)
                     travel_min = CELL_METRES / (spread_rate * 6.0)
                     candidate = arrival[y][x] + travel_min
                     if candidate < arrival[ny][nx] and candidate <= scenario.duration_min:
                         arrival[ny][nx] = candidate
 
-                    # Ember spotting is downwind only and never crosses water.
+                    # Ember spotting is downwind only and never crosses water/blocked cells.
                     if alignment > 0.75 and wind_speed >= 18 and target_fuel != "water":
                         ember_distance = int(2 + wind_speed / 12)
                         ex = nx + dx * ember_distance
                         ey = ny + dy * ember_distance
                         if 0 <= ex < GRID_SIZE and 0 <= ey < GRID_SIZE:
-                            if fuel[ey][ex] != "water" and arrival[ey][ex] == math.inf:
+                            if (
+                                fuel[ey][ex] != "water"
+                                and (ex, ey) not in blocked
+                                and arrival[ey][ex] == math.inf
+                            ):
                                 ember[ey][ex] = max(
                                     ember[ey][ex],
                                     _clamp((alignment - 0.7) * wind_speed / 30, 0, 0.95),
@@ -215,8 +317,22 @@ def run_one_scenario(
         "wind_direction_deg": scenario.wind_direction_deg,
         "duration_min": scenario.duration_min,
         "simulated": True,
+        "data_provenance": "SIMULATION",
         "occurrence_model_used_for_spread": False,
-        "model_basis": "SIMPLIFIED_GUIDANCE_MODEL_NOT_VALIDATED",
+        "model_basis": MODEL_BASIS,
+        "terrain_provenance": terrain_provenance,
+        "model_parameters": {
+            "relative_humidity": relative_humidity,
+            "temperature_c": temperature_c,
+            "fuel_moisture_pct": fuel_moisture_pct,
+            "moisture_temperature_multiplier": round(base_multiplier, 3),
+            "environment_notes": env_notes,
+            "blocked_cell_count": len(blocked),
+            "restricted_cell_count": len(restricted),
+            "time_step_min": time_step_min,
+        },
+        "blocked_cells": sorted([list(cell) for cell in blocked]),
+        "restricted_cells": sorted([list(cell) for cell in restricted]),
         "burn_probability": burn,
         "ember_probability": ember,
         "arrival_time_min": [
@@ -236,11 +352,47 @@ def run_one_scenario(
     }
 
 
+def _cell_set(raw: Any) -> set[tuple[int, int]]:
+    cells: set[tuple[int, int]] = set()
+    for entry in raw or []:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+            raise ValueError("cell overlays must be [x, y] pairs")
+        try:
+            x, y = int(entry[0]), int(entry[1])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("cell overlays must contain integers") from exc
+        if not (0 <= x < GRID_SIZE and 0 <= y < GRID_SIZE):
+            raise ValueError("cell overlay outside 40x40 grid")
+        cells.add((x, y))
+    return cells
+
+
 def run_simulation(payload: dict[str, Any]) -> dict[str, Any]:
     """Run one or more scenarios through the simplified simulator."""
     scenarios_payload = payload.get("scenarios")
     if not scenarios_payload:
         scenarios_payload = [payload]
+
+    elevation = (
+        _validate_numeric_grid("elevation_m", payload["elevation_m"])
+        if payload.get("elevation_m") is not None
+        else None
+    )
+    slope = (
+        _validate_numeric_grid("slope_deg", payload["slope_deg"])
+        if payload.get("slope_deg") is not None
+        else None
+    )
+    fuel = (
+        _validate_grid("fuel", payload["fuel"]) if payload.get("fuel") is not None else None
+    )
+    blocked = _cell_set(payload.get("blocked_cells"))
+    restricted = _cell_set(payload.get("restricted_cells"))
+    env = {
+        "relative_humidity": payload.get("relative_humidity"),
+        "temperature_c": payload.get("temperature_c"),
+        "fuel_moisture_pct": payload.get("fuel_moisture_pct"),
+    }
 
     scenarios: list[Scenario] = []
     for index, item in enumerate(scenarios_payload):
@@ -265,16 +417,51 @@ def run_simulation(payload: dict[str, Any]) -> dict[str, Any]:
     outputs = [
         run_one_scenario(
             scenario,
+            elevation=elevation,
+            slope=slope,
+            fuel=fuel,
             weather_series=weather_series,
             time_step_min=float(payload.get("time_step_min", 5)),
+            blocked_cells=blocked,
+            restricted_cells=restricted,
+            **env,
         )
         for scenario in scenarios
     ]
+
+    comparison: list[dict[str, Any]] = []
+    if outputs:
+        baseline = outputs[0]["summary"]["burning_cells"]
+        for output in outputs:
+            burning = output["summary"]["burning_cells"]
+            comparison.append(
+                {
+                    "name": output["name"],
+                    "burning_cells": burning,
+                    "burning_cells_delta_vs_first": burning - baseline,
+                    "ember_cells": output["summary"]["ember_cells"],
+                    "trap_cells": output["summary"]["trap_cells"],
+                    "wind_speed_kmh": output["wind_speed_kmh"],
+                }
+            )
+
     return {
         "source": "SIMULATION",
         "data_status": "SIMULATED",
+        "data_provenance": "SIMULATION",
         "scenario_count": len(outputs),
         "scenarios": outputs,
+        "comparison": comparison,
+        "overlay_summary": {
+            "has_custom_elevation": elevation is not None,
+            "has_custom_slope": slope is not None,
+            "has_custom_fuel": fuel is not None,
+            "blocked_cell_count": len(blocked),
+            "restricted_cell_count": len(restricted),
+            "relative_humidity": env["relative_humidity"],
+            "temperature_c": env["temperature_c"],
+            "fuel_moisture_pct": env["fuel_moisture_pct"],
+        },
         "note": (
             "Simplified spread guidance. Not a validated fire progression model; "
             "never interpret as an active-fire observation."

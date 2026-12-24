@@ -1,12 +1,19 @@
 ﻿/**
- * [PILLAR 2] Physics-Informed Nilgiris Digital Twin
+ * [LOCAL DIGITAL-TWIN FALLBACK] Simplified Heuristic Fire Spread
  *
- * The old hand-tuned spread equation is now an arrival envelope around an
- * on-device TensorFlow.js neural prediction (src/ai/fireSpreadModel.js):
+ * PROVENANCE: SIMULATION only. The canonical fire-spread engine for decision
+ * support is the backend (`backend/app/simulation/fire_simulator.py`). This
+ * browser module is a local scenario fallback so the digital twin works
+ * offline; it is NOT a validated physical fire model (e.g. it does not
+ * implement Rothermel, FARSITE, or any empirically calibrated spread law).
  *
- *   AI burn/ember tensors  ->  terrain/wind arrival physics  ->  risk grid
+ * Local surrogate burn/ember scores come from the deterministic seed-weight
+ * demo MLP (src/ai/fireSpreadModel.js), shaped by simplified terrain/wind
+ * arrival heuristics:
  *
- * Canyon trap geometry and non-burnable barriers remain physics constraints.
+ *   demo seed-weight scores -> simplified terrain/wind envelope -> risk grid
+ *
+ * Canyon trap geometry and non-burnable barriers remain heuristic constraints.
  * All inference is local; no network or external API is used.
  */
 
@@ -50,7 +57,7 @@ function getFuelWeight(fuel) {
 }
 
 /**
- * Rothermel-inspired slope factor used as a physics constraint on AI spread.
+ * Simplified heuristic slope factor (NOT the Rothermel slope model).
  */
 function slopeFactor(originElev, targetElev, horizontalDistanceM) {
   const elevDiff = targetElev - originElev;
@@ -67,7 +74,7 @@ function slopeFactor(originElev, targetElev, horizontalDistanceM) {
 }
 
 /**
- * Wind alignment factor used to shape the neural network's arrival envelope.
+ * Wind alignment factor used to shape the heuristic arrival envelope.
  */
 function windFactor(dx, dy, windDeg, windSpeed) {
   const dir = normalize(dx, dy);
@@ -79,8 +86,8 @@ function windFactor(dx, dy, windDeg, windSpeed) {
 }
 
 /**
- * Effective physics spread rate (meters per minute) for a target cell. Burn
- * magnitude itself comes from the neural network, not this function.
+ * Effective heuristic spread rate (meters per minute) for a target cell. Burn
+ * magnitude itself comes from the demo seed-weight surrogate, not this function.
  */
 function effectiveSpreadRate(originCell, cell, windDeg, windSpeed) {
   if (cell.x === originCell.x && cell.y === originCell.y) return Infinity;
@@ -186,8 +193,8 @@ function spottingContribution(source, target, windDeg, windSpeed) {
 }
 
 /**
- * AI ember spotting: learned downwind jump probability, gated by a 3-9 cell
- * spotting cone so the neural net cannot ignite arbitrary distant cells.
+ * Demo ember spotting: seed-weight jump score, gated by a 3-9 cell spotting
+ * cone so the surrogate cannot ignite arbitrary distant cells.
  */
 function aiEmberContribution(heatmap, origin, cell, windDeg, windSpeed) {
   if (windSpeed <= 18 || !isSpottingFuel(cell.fuel)) return 0;
@@ -247,8 +254,9 @@ export function simulateFireAI(baseGrid, fireOrigin, windDeg = 0, windSpeed = 15
   const origin = { x: ox, y: oy };
   const fogMode = Boolean(options.fogMode);
 
-  // One batched TFJS inference over all 1,600 digital-twin cells, or reuse a
-  // thermal-recalibrated heatmap supplied by the closed-loop feedback engine.
+  // One batched TFJS inference over all 1,600 digital-twin cells with the
+  // demo seed-weight model, or reuse a thermal-feedback heatmap supplied by the
+  // closed-loop scenario engine.
   const heatmap = options.precomputedHeatmap || predictFireGrid({
     grid: baseGrid,
     origin,
@@ -267,7 +275,7 @@ export function simulateFireAI(baseGrid, fireOrigin, windDeg = 0, windSpeed = 15
     })),
   );
 
-  // Pass 1: neural burn probability shaped by the physics arrival envelope.
+  // Pass 1: demo surrogate burn score shaped by the simplified arrival envelope.
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const base = baseGrid[y][x];
@@ -275,7 +283,7 @@ export function simulateFireAI(baseGrid, fireOrigin, windDeg = 0, windSpeed = 15
       const envelope = arrivalEnvelope(originCell, base, windDeg, windSpeed, minutes);
       const learnedBurn = heatmap.burn?.[y]?.[x] ?? 0.5;
 
-      // Learned confidence modulates arrival; physics still forbids water/upwind blowout.
+      // Heuristic surrogate modulation; water / barriers still constrain spread.
       const aiModulation = 0.62 + learnedBurn * 0.55;
       cell.fireRisk = clamp(envelope * aiModulation, 0, 1);
 
@@ -353,7 +361,11 @@ export function simulateFireAI(baseGrid, fireOrigin, windDeg = 0, windSpeed = 15
     arrival_time_min: arrivalGrid,
     modelTelemetry: {
       source: heatmap.source,
-      confidence: heatmap.confidence,
+      dataProvenance: 'SIMULATION',
+      modelStatus: 'DEMO_MODEL',
+      validatedOnNilgiris: false,
+      confidence: null,
+      confidenceLabel: 'NOT_CALIBRATED',
       inferenceMs: heatmap.inferenceMs,
       cells: size * size,
       fogMode,

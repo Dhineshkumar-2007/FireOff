@@ -1,5 +1,11 @@
 /**
- * Operational multi-squad resource and fireline optimizer for VanRakshak Edge.
+ * Legacy local operational planner (SIMULATION fallback).
+ *
+ * This module duplicates part of `src/ai/resourceOptimizer.js` for older
+ * callers (squad packet refresh / D-pad overrides). It is a heuristic local
+ * scenario planner, not a validated optimizer and not NSGA-II. The canonical
+ * safety-constrained allocator for decision support is the backend
+ * `backend/app/optimization/allocator.py` (with nearest-team baseline).
  *
  * Rules implemented:
  * - Min-cost / low-slope containment line ahead of the predicted 60-minute front

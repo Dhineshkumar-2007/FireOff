@@ -92,10 +92,11 @@ def allocate_resources(
         tasks=tasks,
         unsafe_pairs=[tuple(pair) for pair in payload.get("unsafe_pairs", [])],
         safety_margin_minutes=float(payload.get("safety_margin_minutes", 10)),
+        routing=payload.get("routing"),
     )
     result = optimize_resources(request)
 
-    assignments = [item.model_dump() for item in result.allocations]
+    assignments = [item.model_dump(mode="python") for item in result.allocations]
     shortages: list[str] = []
     if not teams:
         shortages.append("no_available_teams")
@@ -108,10 +109,16 @@ def allocate_resources(
         utilization=result.utilization,
         resource_shortages=shortages,
         explanation=result.explanation,
+        optimization_status=result.optimization_status,
+        verification_status=result.verification_status,
+        verification_required_tasks=result.verification_required_tasks,
+        unassigned_reasons=result.unassigned_reasons,
+        nearest_team_baseline=result.nearest_team_baseline,
     )
     context = {
         "warnings": warnings,
         "optimization_status": result.optimization_status,
+        "verification_status": result.verification_status,
         "total_cost": result.total_cost,
     }
     return plan, context

@@ -10,23 +10,30 @@ from fastapi.responses import JSONResponse
 
 from .api import (
     decisions,
+    forecast,
     health,
     incidents,
     model,
     prediction,
     resources,
+    routes,
     simulation,
     viirs,
 )
 from .config import settings
 from .logging_config import logger
+from .services.ingestion_scheduler import scheduler
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     settings.ensure_dirs()
+    scheduler.start()
     logger.info("FireOff backend started in %s mode", settings.environment)
-    yield
+    try:
+        yield
+    finally:
+        scheduler.stop()
 
 
 app = FastAPI(
@@ -58,9 +65,11 @@ app.add_middleware(
 for router in (
     health.router,
     prediction.router,
+    forecast.router,
     viirs.router,
     incidents.router,
     simulation.router,
+    routes.router,
     decisions.router,
     resources.router,
     model.router,

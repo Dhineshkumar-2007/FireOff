@@ -49,7 +49,7 @@ DEFAULT_VALUES: dict[str, float] = {
     "wind_speed_kmh": 8.0,
     "rainfall_mm": 0.0,
     "consecutive_dry_days": 0.0,
-    "elevation_m": 2100.0,
+    "elevation_m": 1030.0,
     "slope_deg": 10.0,
     "vegetation_index": 0.4,
     "vegetation_dryness": 0.5,
@@ -223,11 +223,17 @@ def data_quality_flags(record: dict[str, Any]) -> list[str]:
         "consecutive_dry_days",
         "vegetation_dryness",
         "historical_fire_density",
+        "elevation_m",
+        "slope_deg",
+        "land_cover",
     )
     missing = [name for name in optional if record.get(name) is None]
     flags = [f"defaulted:{name}" for name in missing]
     if not record.get("observation_time"):
         flags.append("observation_time_missing")
+    for existing in record.get("data_quality") or []:
+        if existing not in flags:
+            flags.append(str(existing))
     return flags
 
 

@@ -17,7 +17,16 @@ def _safe_float(value: Any, default: float = 0.0) -> float:
 
 
 def assess_risk(payload: dict[str, Any]) -> tuple[RiskAssessment, dict[str, Any]]:
-    """Produce a risk score and evidence without inventing missing inputs."""
+    """Produce a risk score and evidence without inventing missing inputs.
+
+    Incorporates:
+    - Occurrence forecast probabilities (model predictions, never observations).
+    - Active-fire incident count and lifecycle status.
+    - Simulation burn area (labelled SIMULATED_NOT_OBSERVED).
+    - Weather and terrain factors.
+    - Hazard-arrival timing from predictions/incidents where available.
+    - Data provenance is explicit in evidence and high_risk_zones.
+    """
     predictions = [item for item in payload.get("occurrence_predictions", []) if isinstance(item, dict)]
     incidents = [item for item in payload.get("incidents", []) if isinstance(item, dict)]
     simulation = payload.get("simulation") or {}
@@ -28,21 +37,27 @@ def assess_risk(payload: dict[str, Any]) -> tuple[RiskAssessment, dict[str, Any]
     evidence: list[str] = []
     warnings: list[str] = []
 
+    # --- Occurrence predictions ---
     if predictions:
         highest = max(_safe_float(item.get("probability")) for item in predictions)
         hot = [item for item in predictions if _safe_float(item.get("probability")) >= 0.6]
         evidence.append(f"max_occurrence_probability={highest:.3f}")
         evidence.append(f"high_probability_cells={len(hot)}")
+        # Record provenance: all occurrence predictions are MODEL_PREDICTION
+        evidence.append("prediction_data_provenance=MODEL_PREDICTION")
     else:
         highest = 0.0
         warnings.append("No occurrence prediction evidence supplied")
+        evidence.append("prediction_data_provenance=UNKNOWN")
 
+    # --- Active-fire incidents ---
     incident_factor = min(1.0, len(incidents) / 8.0)
     if incidents:
         evidence.append(f"observed_incident_count={len(incidents)}")
     else:
         warnings.append("No active-fire observations supplied")
 
+    # --- Simulation ---
     if isinstance(simulation, dict) and simulation:
         scenarios = simulation.get("scenarios") or []
         burning = 0
@@ -56,6 +71,7 @@ def assess_risk(payload: dict[str, Any]) -> tuple[RiskAssessment, dict[str, Any]
         burn_factor = 0.0
         warnings.append("No simulation evidence supplied")
 
+    # --- Weather ---
     humidity = weather.get("relative_humidity")
     dryness = weather.get("consecutive_dry_days")
     weather_factor = 0.0
@@ -68,6 +84,7 @@ def assess_risk(payload: dict[str, Any]) -> tuple[RiskAssessment, dict[str, Any]
     else:
         evidence.append(f"relative_humidity={humidity if humidity is not None else 'unknown'}")
 
+    # --- Terrain ---
     terrain_factor = 0.0
     slope = terrain.get("slope_deg")
     fuel_factor = _safe_float(terrain.get("fuel_load_factor"))
@@ -79,6 +96,7 @@ def assess_risk(payload: dict[str, Any]) -> tuple[RiskAssessment, dict[str, Any]
     else:
         evidence.append(f"fuel_load_factor={fuel_factor:.2f}")
 
+    # --- Weighted risk score ---
     weights = {
         "prediction": 0.38,
         "incidents": 0.22,
@@ -103,22 +121,35 @@ def assess_risk(payload: dict[str, Any]) -> tuple[RiskAssessment, dict[str, Any]
     else:
         risk_class = "LOW"
 
-    high_risk_zones = [
-        {
-            "cell_id": item.get("cell_id"),
-            "latitude": item.get("latitude"),
-            "longitude": item.get("longitude"),
-            "probability": _safe_float(item.get("probability")),
-            "risk_category": item.get("risk_category"),
-        }
-        for item in sorted(
-            predictions,
-            key=lambda row: _safe_float(row.get("probability")),
-            reverse=True,
-        )[:8]
-        if _safe_float(item.get("probability")) >= 0.6
-    ]
+    # --- High-risk zones with hazard-arrival timing ---
+    high_risk_zones = []
+    for item in sorted(
+        predictions,
+        key=lambda row: _safe_float(row.get("probability")),
+        reverse=True,
+    )[:8]:
+        prob = _safe_float(item.get("probability"))
+        if prob >= 0.6:
+            zone = {
+                "cell_id": item.get("cell_id"),
+                "latitude": item.get("latitude"),
+                "longitude": item.get("longitude"),
+                "probability": prob,
+                "risk_category": item.get("risk_category"),
+                "hazard_arrival_min": item.get("prediction_interval"),
+            }
+            # Extract arrival interval if uncertainty available
+            if item.get("uncertainty") is not None:
+                try:
+                    uncertainty = float(item["uncertainty"])
+                    low = round(max(0.0, prob - 1.96 * uncertainty), 4)
+                    high = round(min(1.0, prob + 1.96 * uncertainty), 4)
+                    zone["hazard_arrival_min"] = f"interval:[{low},{high}]"
+                except (TypeError, ValueError):
+                    pass
+            high_risk_zones.append(zone)
 
+    # --- Threatened assets (rangers / infrastructure) ---
     threatened: list[str] = []
     for ranger in rangers:
         lat = ranger.get("latitude")

@@ -1,6 +1,7 @@
 {
     "model_name": "VIIRS Detection Model",
     "selected_threshold": 0.35,
+    "evaluation_threshold": 0.35,
     "threshold_selection_method": "Chronological TimeSeriesSplit validation",
     "threshold_selection_period": "2012-2022",
     "evaluation_period": "2023-2025",
@@ -17,5 +18,9 @@
         "true_positives": 131
     },
     "prediction_target": "Historical recorded VIIRS detection pattern",
+    "wildfire_probability": false,
+    "provenance": "HISTORICAL",
+    "artifact_provenance_note": "Committed historical VIIRS detection-pattern artifact. The training CSV (data/processed/viirs_detection_training.csv) is not bundled in this checkout, so these numbers are retained artifact reports and were not independently recomputed here.",
+    "metrics_interpretation": "Metrics and confusion matrix in this file are computed at evaluation_threshold=0.35 (the selected operating threshold). evaluation_report.json reports default-threshold (0.5) holdout metrics for the same 1096-row 2023-2025 test split; both confusion matrices share 172 positives and 924 negatives, differing only by operating threshold.",
     "warning": "This model does not predict confirmed wildfire occurrence probability."
 }

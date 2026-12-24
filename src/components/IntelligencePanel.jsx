@@ -1,8 +1,36 @@
 import React, { useMemo } from 'react';
 
-function statusTone(status) {
-  if (status === 'TRAINED_MODEL') return 'ok';
-  if (status === 'DEMO_MODEL') return 'warn';
+function statusTone(status, module) {
+  if (!module) return 'danger';
+  if (module === 'occurrence') {
+    if (status === 'TRAINED_MODEL') return 'ok';
+    if (status === 'DEMO_MODEL') return 'warn';
+    return 'danger';
+  }
+  if (module === 'active-fire') {
+    if (status === 'OK') return 'ok';
+    if (status === 'NOT_CONFIGURED' || status === 'ERROR') return 'danger';
+    return 'warn';
+  }
+  if (module === 'simulation') {
+    if (status === 'SIMULATION') return 'warn';
+    return 'danger';
+  }
+  if (module === 'risk') {
+    if (status && typeof status.risk_score === 'number') {
+      if (status.risk_score >= 0.75) return 'ok';
+      if (status.risk_score >= 0.5) return 'warn';
+    }
+    return 'danger';
+  }
+  if (module === 'resource') {
+    if (status && status.optimization_status === 'OPTIMAL') return 'ok';
+    return 'warn';
+  }
+  if (module === 'recommendation') {
+    if (status === 'APPROVED' || status === 'EXECUTION_REPORTED') return 'ok';
+    return 'warn';
+  }
   return 'danger';
 }
 
@@ -387,6 +415,84 @@ function ResourceSection({ plan, apiState, dataMode }) {
         </div>
       </div>
     </>
+  );
+}
+
+function AIModuleStatus({ dataMode, apiState, modelStatus, incidents, decision, plan }) {
+  const real = dataMode === 'real';
+  const getStatus = (module) => {
+    if (real) {
+      // Show real backend status when in real-data mode
+      if (module === 'occurrence') {
+        if (!modelStatus) return { tone: 'danger', label: 'UNTRAINED' };
+        const tone = statusTone(modelStatus.model_status || '', module);
+        const label = modelStatus.model_status === 'TRAINED_MODEL' ? 'TRAINED_MODEL' : modelStatus.model_status === 'DEMO_MODEL' ? 'DEMO_MODEL' : 'UNTRAINED_MODEL';
+        return { tone, label };
+      }
+      if (module === 'active-fire') {
+        if (!apiState || !apiState.sources) return { tone: 'warn', label: 'NO_INGESTION' };
+        return { tone: 'ok', label: 'INGESTION_OK' };
+      }
+      if (module === 'risk') {
+        if (!decision) return { tone: 'warn', label: 'NO_ASSESSMENT' };
+        const score = decision.risk_assessment.risk_score;
+        const tone = statusTone({ risk_score: score }, module);
+        const riskClass = decision.risk_assessment.risk_class;
+        const label = `${riskClass} (${score})`;
+        return { tone, label };
+      }
+      if (module === 'resource') {
+        if (!plan) return { tone: 'warn', label: 'NO_OPTIMIZATION' };
+        const tone = statusTone(null, 'resource');
+        const label = plan.optimization_status ? plan.optimization_status : 'UNKNOWN';
+        return { tone, label };
+      }
+      if (module === 'recommendation') {
+        if (!decision) return { tone: 'warn', label: 'NO_RECOMMENDATION' };
+        const rec = decision.recommendations?.[0];
+        const tone = statusTone(rec?.approval_status, module);
+        const label = rec ? rec.action : '—';
+        return { tone, label };
+      }
+    } else {
+      // Simulation mode — all modules are labelled SIMULATED/DEMO
+      if (module === 'occurrence') {
+        return { tone: 'warn', label: 'DEMO_MODEL (simulated)' };
+      }
+      if (module === 'active-fire') {
+        return { tone: 'warn', label: 'SIMULATED ingestion' };
+      }
+      if (module === 'simulation') {
+        return { tone: 'warn', label: 'SIMULATION engine active' };
+      }
+      if (module === 'risk') {
+        return { tone: 'warn', label: 'DETERMINISTIC risk (simulated)' };
+      }
+      if (module === 'resource') {
+        return { tone: 'warn', label: 'HEURISTIC optimizer (simulated)' };
+      }
+      if (module === 'recommendation') {
+        return { tone: 'warn', label: 'PENDING approval (simulated)' };
+      }
+    }
+  };
+
+  return (
+    <div className="ai-module-status-panel">
+      <div className="ai-module-status-header">
+        <span>AI Module Status</span>
+      </div>
+      <div className="ai-module-status-grid">
+        {[['occurrence', 'Occurrence'], ['active-fire', 'Active-Fire'], ['simulation', 'Simulation'], ['risk', 'Risk'], ['resource', 'Resource'], ['recommendation', 'Recommendation']].map(([key, label]) => (
+          <div key={key} className="ai-module-status-item">
+            <span className="ai-module-status-label">{label}</span>
+            <span className="ai-module-status-value" style={{ color: getStatus(key).tone === 'ok' ? '#a7f3d0' : getStatus(key).tone === 'warn' ? '#fcd34d' : '#ef4444' }}>
+              {getStatus(key).label}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 

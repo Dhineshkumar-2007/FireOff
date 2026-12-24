@@ -1,17 +1,15 @@
 /**
- * [PILLAR 3] Autonomous Systems — Multi-Agent RL Controller
+ * [LOCAL SCENARIO POLICY] Simulated Drone Recon + Ground Safety Heuristics
  *
- * Three thermal recon drones choose waypoints from a learned-style linear
- * value function Q(state, action). Target priority is highest where
- * `uncertainty * emberSpotProbability` is largest; dense fog sectors are
- * automatically prioritised because the uncertainty map grows there.
+ * NOT reinforcement learning / NOT MARL. This is a deterministic rule-based
+ * heuristic: three simulated drones choose grid moves by scoring a linear
+ * hand-weighted value function over heuristic uncertainty reduction, ember
+ * score, wind exposure, battery and travel cost. All drone readings are
+ * SIMULATED (source: SIMULATED_THERMAL_RECON), not observed telemetry.
  *
- * Closed-loop feedback: every scanned cell collapses its uncertainty to 0 and
- * emits a thermal observation that is fed back into the predictive model
- * (`assimilateThermalObservations`), recalibrating the predicted perimeter.
- *
- * Three ground squads receive a 15-minute entrapment forecast with independent
- * spatio-temporal A* safe-retreat advice. Fully local / deterministic.
+ * Feedback assimilation into the local heatmap is scenario-only. Ground squads
+ * receive a 15-minute simulated entrapment heuristic with independent A* route
+ * checks. Fully local and deterministic — no learned policy, no RL training.
  */
 
 import { findSafeRoute } from '../engine/safeRouter.js';
@@ -92,8 +90,8 @@ function perimeterScore(heatmap, x, y) {
 }
 
 /**
- * Q-value for one drone action. Priors favour cells with high
- * uncertainty * emberSpotProbability while penalising wind exposure, battery
+ * Heuristic value for one simulated drone action. Priors favour cells with high
+ * heuristic uncertainty * ember score while penalising wind exposure, battery
  * drain and revisits. When battery is low the policy starts returning home.
  */
 function qValue({ grid, heatmap, remaining, visited, wind, windSpeed, battery, home, from, action }) {
@@ -106,7 +104,7 @@ function qValue({ grid, heatmap, remaining, visited, wind, windSpeed, battery, h
   const ember = heatmap?.ember?.[ny]?.[nx] ?? cell?.emberRisk ?? 0;
   const burn = heatmap?.burn?.[ny]?.[nx] ?? cell?.fireRisk ?? 0;
 
-  // Primary MARL objective: collapse uncertainty where ember spotting is likely.
+  // Heuristic policy objective: reduce simulated uncertainty where ember score is high.
   const infoGain = uncertainty * (0.25 + 0.75 * clamp(ember, 0, 1));
   const entropyWeighted = uncertainty * (1 - Math.abs(burn - 0.45));
   const perimeter = perimeterScore(heatmap, nx, ny);
@@ -322,7 +320,7 @@ function runSquadSafetyAgents({ grid, heatmap, squads = [], minutesAhead = 15, h
           ? 'WARNING'
           : 'SAFE';
     const reasons = [];
-    if (threat.maxBurn > 0.45) reasons.push('neural fire front within 200m');
+    if (threat.maxBurn > 0.45) reasons.push('simulated fire front within 200m');
     if (threat.maxEmber > 0.35) reasons.push('downwind ember jump zone');
     if (threat.trapNearby > 0) reasons.push('chimney trap inside 2-cell buffer');
     if (threat.steepUpslope > 0) reasons.push('steep upslope head-fire corridor');
@@ -351,7 +349,7 @@ function runSquadSafetyAgents({ grid, heatmap, squads = [], minutesAhead = 15, h
           ? `MOVE NOW to bearing ${Math.round(route.nextBearing)}° (${Math.round(route.distanceMeters)}m)`
           : level === 'WARNING'
             ? `Prepare retreat along bearing ${Math.round(route.nextBearing)}°`
-            : 'Hold sector, monitor neural fire front',
+            : 'Hold sector, monitor simulated fire front',
     };
   });
 }
@@ -401,7 +399,7 @@ function resolveUncertainty({ heatmap, grid, fogMode, windDeg, windSpeed, fireOr
 }
 
 /**
- * Main MARL controller entry point.
+ * Main deterministic simulated recon / safety heuristic entry point.
  */
 export function runAutonomousAgents({
   grid,
@@ -419,6 +417,9 @@ export function runAutonomousAgents({
   const size = grid?.length ?? 0;
   if (!size) {
     return {
+      policy: 'deterministic_linear_value_heuristic',
+      isReinforcementLearning: false,
+      dataProvenance: 'SIMULATION',
       drones: [],
       squadRisks: [],
       fogSectors: [],
@@ -471,6 +472,9 @@ export function runAutonomousAgents({
     : 0;
 
   return {
+    policy: 'deterministic_linear_value_heuristic',
+    isReinforcementLearning: false,
+    dataProvenance: 'SIMULATION',
     drones: recon.drones,
     squadRisks,
     fogSectors: sectors,

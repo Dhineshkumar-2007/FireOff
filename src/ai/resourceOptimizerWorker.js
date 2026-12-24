@@ -1,9 +1,11 @@
 /**
- * Web Worker: NSGA-II Resource Optimizer
- * 
- * This worker runs the genetic multi-objective optimizer (runAiOptimizer)
- * in a separate thread to avoid blocking the main UI thread.
- * Receives input data via postMessage and returns the optimized plan via postMessage.
+ * Web Worker: Local Scenario Resource Optimizer (weighted-sum genetic heuristic)
+ *
+ * IMPORTANT: this worker is NOT NSGA-II and NOT a validated ML model. It runs
+ * the same deterministic weighted-sum genetic heuristic as
+ * `src/ai/resourceOptimizer.js` in a separate thread to avoid blocking the UI.
+ * Outputs are SIMULATION planning suggestions, not certified safe assignments.
+ * Safe allocation must be verified (backend allocator + route safety).
  */
 
 // Import core functions inline to avoid module resolution issues in worker context
@@ -709,7 +711,11 @@ function runAiOptimizer(grid, fireHeatmap, availableSquads, waterTankers, option
     generatedAt: options.generatedAt || new Date().toISOString(),
     runId: options.runId ?? 0,
     ai: {
-      algorithm: 'NSGA-II genetic multi-objective optimizer',
+      algorithm: 'weighted_sum_genetic_heuristic',
+      algorithmLabel: 'Weighted-sum genetic heuristic (local scenario; not NSGA-II)',
+      objectiveMethod: 'weighted_sum_scalarization',
+      nsgaIiCompliant: false,
+      dataProvenance: 'SIMULATION',
       generations: GENERATIONS,
       populationSize: POPULATION_SIZE,
       paretoFrontSize: finalScored.length,
@@ -723,7 +729,9 @@ function runAiOptimizer(grid, fireHeatmap, availableSquads, waterTankers, option
         waterSupplyDistance: objectives[3],
       },
       hectaresSaved: bestEver.hectaresSaved ?? 0,
-      modelConfidence: fireHeatmap?.confidence ?? 0,
+      modelConfidence: null,
+      modelStatus: 'DEMO_MODEL',
+      validatedOnNilgiris: false,
       inferenceMs: fireHeatmap?.inferenceMs ?? 0,
       calibratedHeatmap: Boolean(fireHeatmap?.calibration),
       thermalCalibration: fireHeatmap?.calibration || null,

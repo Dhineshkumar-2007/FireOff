@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 RouteStatus = Literal["SAFE", "WARNING", "UNKNOWN", "UNSAFE"]
+VerificationStatus = Literal["VERIFIED", "REQUIRES_VERIFICATION"]
+OptimizationStatus = Literal[
+    "OPTIMAL",
+    "FEASIBLE_WITH_UNASSIGNED",
+    "NO_FEASIBLE_SOLUTION",
+    "REQUIRES_VERIFICATION",
+]
 
 
 class Team(BaseModel):
@@ -43,6 +50,7 @@ class OptimizationRequest(BaseModel):
     tasks: list[Task] = Field(min_length=1)
     unsafe_pairs: list[tuple[str, str]] = Field(default_factory=list)
     safety_margin_minutes: float = Field(default=10, ge=0, le=120)
+    routing: dict[str, Any] | None = None
 
 
 class Allocation(BaseModel):
@@ -54,6 +62,8 @@ class Allocation(BaseModel):
     explanation: str
     route_status: RouteStatus
     human_approval_required: bool = True
+    route: dict[str, Any] | None = None
+    verification_status: VerificationStatus = "VERIFIED"
 
 
 class OptimizationResponse(BaseModel):
@@ -62,6 +72,20 @@ class OptimizationResponse(BaseModel):
     total_cost: float
     utilization: float = Field(ge=0, le=1)
     coverage_summary: dict[str, float]
-    optimization_status: Literal["OPTIMAL", "FEASIBLE_WITH_UNASSIGNED", "NO_FEASIBLE_SOLUTION"]
+    optimization_status: OptimizationStatus
+    verification_status: VerificationStatus = "VERIFIED"
+    verification_required_tasks: list[str] = Field(default_factory=list)
+    unassigned_reasons: dict[str, str] = Field(default_factory=dict)
+    nearest_team_baseline: dict[str, Any] = Field(default_factory=dict)
+    safety_policy: str = (
+        "Only SAFE, time-aware, capacity-feasible routes may be assigned; unsafe or "
+        "unknown routes require human verification and are never auto-allocated."
+    )
     explanation: str
     human_approval_required: bool = True
+
+
+class VerificationQueueItem(BaseModel):
+    task_id: str
+    reasons: list[str]
+    candidates: list[str] = Field(default_factory=list)

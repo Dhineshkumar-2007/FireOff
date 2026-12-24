@@ -1,23 +1,31 @@
 /**
- * [CLOSED LOOP] VanRakshak Edge — Deterministic Closed-Loop Command Engine
+ * [LOCAL SCENARIO CLOSED LOOP] VanRakshak Edge — Deterministic Digital Twin Tick
+ *
+ * PROVENANCE: every output of this tick is SIMULATION. It is a local browser
+ * fallback for offline scenario exploration, NOT the canonical decision-support
+ * engine (backend `fire_simulator.py` / `allocator.py` / `route_safety.py`).
+ * The local predictive model is a deterministic seed-weight demo MLP
+ * (DEMO_MODEL, NOT_CALIBRATED, not validated on Nilgiris). Drone recon is a
+ * deterministic rule-based heuristic, not MARL/RL. The deployment search is a
+ * weighted-sum genetic heuristic, not NSGA-II.
  *
  * One tick executes four chained stages:
- *   Step A  PREDICT   — TF.js on-device MLP predicts burn/ember probabilities
- *                       for the 40x40 Mudumalai-04 twin and grows an uncertainty map
- *                       in dense fog / smoke sectors.
- *   Step B  RECON     — 3 MARL thermal drones seek highest
- *                       uncertainty * emberSpotProbability, collapse scanned
- *                       uncertainty to 0, and feed thermal observations back
- *                       into the model to recalibrate predicted perimeters.
- *   Step C  OPTIMIZE  — NSGA-II consumes the calibrated predictions, with LCES
- *                       constraints (no traps or slope > 22°), natural barrier
- *                       firelines, road-node tanker placement, collision-free
- *                       squad sectors and time-aware A* escape routes.
+ *   Step A  PREDICT   — local demo seed-weight MLP produces burn/ember scores
+ *                       for the 40x40 Mudumalai-04 twin and a heuristic
+ *                       uncertainty map that grows in dense fog / smoke.
+ *   Step B  RECON     — 3 simulated drones follow a deterministic information-
+ *                       gain heuristic, collapse scanned uncertainty to 0, and
+ *                       feed SIMULATED thermal readings into the local heatmap.
+ *   Step C  OPTIMIZE  — weighted-sum genetic heuristic consumes the feedback-
+ *                       adjusted scores with LCES-style constraints (no traps
+ *                       or slope > 22°, natural barrier firelines, road-node
+ *                       tanker placement, collision-free sectors and A* escape
+ *                       checks). Local planning only — not certified safe.
  *   Step D  SYNC      — Each squad mission is packed into a compact Airplane
  *                       Mode state packet and cached in origin Cache Storage
  *                       (vite-plugin-pwa Workbox scope) + localStorage.
  *
- * Fully local and deterministic. All digital-twin outputs are SIMULATED.
+ * Fully local and deterministic. All outputs are SIMULATED.
  */
 
 import { simulateFireAI } from '../engine/firePhysics.js';
@@ -101,7 +109,7 @@ export function runClosedLoopTick({
   const generatedIso = generatedAt || new Date().toISOString();
 
   // -------------------------------------------------------------------------
-  // STEP A — Neural prediction + uncertainty in fog/smoke sectors
+  // STEP A — Local demo surrogate prediction + heuristic uncertainty
   // -------------------------------------------------------------------------
   const rawCurrent = simulateFireAI(baseGrid, fireOrigin, windDeg, windSpeed, minutes, { fogMode });
   const rawPredicted = simulateFireAI(baseGrid, fireOrigin, windDeg, windSpeed, horizonMinutes, { fogMode });
@@ -109,10 +117,15 @@ export function runClosedLoopTick({
   const rawPredictedUncertainty = summarizeUncertainty(rawPredicted.heatmap.uncertainty);
 
   const stepA = {
-    label: 'A · PREDICT',
+    label: 'A · PREDICT (DEMO SEED MODEL)',
     simulated: true,
+    dataProvenance: 'SIMULATION',
+    modelStatus: 'DEMO_MODEL',
+    validatedOnNilgiris: false,
+    calibrated: false,
     source: rawCurrent.heatmap.source,
-    confidence: rawCurrent.heatmap.confidence,
+    confidence: null,
+    confidenceLabel: 'NOT_CALIBRATED',
     inferenceMs: rawCurrent.heatmap.inferenceMs,
     predictedInferenceMs: rawPredicted.heatmap.inferenceMs,
     cells: baseGrid.length * baseGrid.length,
@@ -124,7 +137,7 @@ export function runClosedLoopTick({
   };
 
   // -------------------------------------------------------------------------
-  // STEP B — MARL thermal recon (information-seeking) + feedback assimilation
+  // STEP B — Simulated rule-based drone recon + thermal feedback assimilation
   // -------------------------------------------------------------------------
   const recon = runAutonomousAgents({
     grid: rawCurrent.grid,
@@ -149,8 +162,9 @@ export function runClosedLoopTick({
     neighborBlend: 0.25,
   });
 
-  // Recalibrated digital twins: physics envelope re-shaped around thermal
-  // ground truth so the optimizer plans against the updated perimeter.
+  // Feedback-adjusted digital twins (scenario-only thermal assimilation):
+  // the local heuristic envelope is re-shaped around simulated readings so the
+  // local planner has updated scores.
   const calibratedCurrent = simulateFireAI(baseGrid, fireOrigin, windDeg, windSpeed, minutes, {
     fogMode,
     precomputedHeatmap: feedbackCurrent,
@@ -201,7 +215,7 @@ export function runClosedLoopTick({
     : null;
 
   // -------------------------------------------------------------------------
-  // STEP C — NSGA-II optimizer consuming calibrated predictions + constraints
+  // STEP C — Weighted-sum genetic heuristic consuming feedback-adjusted scores
   // -------------------------------------------------------------------------
   const optimizedPlan = runAiOptimizer(
     calibratedPredicted.grid,
@@ -312,8 +326,11 @@ export function runClosedLoopTick({
   };
 
   const stepB = {
-    label: 'B · RECON + FEEDBACK',
-    intelligence: 'MARL info-gain policy over uncertainty * emberSpotProbability',
+    label: 'B · SIMULATED RECON + FEEDBACK HEURISTIC',
+    intelligence: 'deterministic heuristic over uncertainty * simulated ember score (not MARL/RL)',
+    policy: 'deterministic_linear_value_heuristic',
+    isReinforcementLearning: false,
+    dataProvenance: 'SIMULATION',
     drones: recon.drones.length,
     scans: observations.length,
     scannedCells: recon.uncertainty?.scannedCells ?? 0,
@@ -331,8 +348,10 @@ export function runClosedLoopTick({
   };
 
   const stepC = {
-    label: 'C · OPTIMIZE',
-    algorithm: plan.ai?.algorithm || 'NSGA-II',
+    label: 'C · OPTIMIZE (LOCAL HEURISTIC)',
+    algorithm: plan.ai?.algorithm || 'weighted_sum_genetic_heuristic',
+    algorithmLabel: plan.ai?.algorithmLabel || 'Weighted-sum genetic heuristic (local scenario; not NSGA-II)',
+    dataProvenance: 'SIMULATION',
     generations: plan.ai?.generations ?? 0,
     bestLoss: plan.ai?.bestLoss ?? 0,
     convergence: plan.ai?.convergence || [],
@@ -348,7 +367,9 @@ export function runClosedLoopTick({
     escapeRoutesVerified: plan.squads.every(
       (squad) => Array.isArray(squad.escapeRoute) && squad.escapeRoute.length > 0,
     ),
-    calibratedPredictionsConsumed: true,
+    thermalFeedbackConsumed: Boolean(plan.ai?.thermalCalibration),
+    calibratedPredictionsConsumed: false,
+    safetyCertified: false,
   };
 
   // -------------------------------------------------------------------------
@@ -394,7 +415,14 @@ export function runClosedLoopTick({
   return {
     schema: 'vr-edge-closed-loop-tick-v1',
     generatedAt: generatedIso,
-    simulated: dataMode !== 'real',
+    simulated: true,
+    dataProvenance: 'SIMULATION',
+    mode: dataMode === 'real' ? 'MODE_A' : 'MODE_B',
+    localEngine: 'simplified_local_twin_fallback',
+    canonicalEngine: 'backend/fire_simulator.py',
+    modelStatus: 'DEMO_MODEL',
+    validatedOnNilgiris: false,
+    calibrationStatus: 'NOT_CALIBRATED',
     inputs: {
       fireOrigin: { ...fireOrigin },
       windDeg,
@@ -430,7 +458,11 @@ export function runClosedLoopTick({
     stepD,
     metrics: {
       inferenceMs: calibratedCurrent.heatmap.inferenceMs,
-      modelConfidence: calibratedCurrent.heatmap.confidence,
+      modelConfidence: null,
+      confidenceLabel: 'NOT_CALIBRATED',
+      modelStatus: 'DEMO_MODEL',
+      validatedOnNilgiris: false,
+      dataProvenance: 'SIMULATION',
       modelSource: calibratedCurrent.heatmap.source,
       uncertaintyBefore: round(rawUncertainty.mean, 4),
       uncertaintyAfter: round(uncertaintyAfterCalibration, 4),

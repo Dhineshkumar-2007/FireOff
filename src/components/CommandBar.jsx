@@ -268,27 +268,62 @@ export function ModeSwitcher({ mode, primaryView, onChange }) {
   );
 }
 
-export function NavTabs({ tabs, activeTab, onChange }) {
+export function NavTabs({ tabs, activeTab, onChange, vertical = false }) {
   return (
-    <nav className="nav-tabs" aria-label="Primary views">
+    <nav className={`nav-tabs${vertical ? ' nav-tabs--vertical' : ''}`} aria-label="Primary views">
       {tabs.map((tab) => {
         const Icon = tab.icon;
         const active = tab.id === activeTab;
         return (
-          <button
+          <div
             key={tab.id}
-            type="button"
-            className={`nav-tab ${active ? 'nav-tab--active' : ''}`}
-            onClick={() => onChange(tab.id)}
-            aria-current={active ? 'page' : undefined}
-            title={tab.label}
+            style={{
+              margin: vertical ? '0 4px 0 0' : '0 0 0 8px',
+            }}
           >
-            <Icon size={18} strokeWidth={active ? 2.4 : 1.9} aria-hidden="true" />
-            <span className="nav-tab__label">
-              <span className="desktop-only">{tab.label}</span>
-              <span className="mobile-only">{tab.shortLabel}</span>
-            </span>
-          </button>
+            {vertical ? (
+              <button
+                type="button"
+                className={`nav-tab--vertical ${active ? 'nav-tab--vertical--active' : ''}`}
+                onClick={() => onChange(tab.id)}
+                aria-current={active ? 'page' : undefined}
+                title={tab.label}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '8px 12px',
+                  borderRadius: '12px',
+                  background: 'transparent',
+                  border: '1px solid transparent',
+                  color: 'var(--muted)',
+                  cursor: 'pointer',
+                  fontSize: '0.72rem',
+                  transition: 'color 120ms ease, background 120ms ease, border-color 120ms ease',
+                }}
+              >
+                <Icon size={18} strokeWidth={active ? 2.4 : 1.9} aria-hidden="true" />
+                <span className="nav-tab__label">
+                  <span className="desktop-only">{tab.label}</span>
+                  <span className="mobile-only">{tab.shortLabel}</span>
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={`nav-tab ${active ? 'nav-tab--active' : ''}`}
+                onClick={() => onChange(tab.id)}
+                aria-current={active ? 'page' : undefined}
+                title={tab.label}
+              >
+                <Icon size={18} strokeWidth={active ? 2.4 : 1.9} aria-hidden="true" />
+                <span className="nav-tab__label">
+                  <span className="desktop-only">{tab.label}</span>
+                  <span className="mobile-only">{tab.shortLabel}</span>
+                </span>
+              </button>
+            )}
+          </div>
         );
       })}
     </nav>
